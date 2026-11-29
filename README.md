@@ -117,7 +117,7 @@ nomic-embed-text:latest	137M	274 MB	F16
 
 ## Status
 
-Working: a local chat with the `mybot` model (Inkling 2 Mini) in two front ends; memory (self-model, user profiles, recall of recent chats and of relevant rated chats); search of the e-library and ijCSCL articles (RAG); web search; paper search; a model-based relevance filter; follow-up questions; and a history that records, for every answer, the options chosen and what each option contributed.
+Working: a local chat with the `mybot` model (Inkling 2 Mini) in a web front end; memory (self-model, user profiles, recall of recent chats and of relevant rated chats); search of the e-library and ijCSCL articles (RAG); web search; paper search; a model-based relevance filter; follow-up questions; and a history that records, for every answer, the options chosen and what each option contributed.
 
 Not done yet: fine-tuning or post-training on your essays and the journal articles; filtering of RAG results; analysis tools for the saved reasoning.
 
@@ -125,9 +125,8 @@ Not done yet: fine-tuning or post-training on your essays and the journal articl
 
 - Setup (once): `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then `ollama create mybot -f Modelfile` (Ollama must be running).
 - RAG search needs the index in `data/library/` (see RAG search). Web search and the SearXNG sources of Find papers need SearXNG (see Web search and Find papers); start it with `scripts/start_searxng.sh`.
-- FastAPI + HTML front end: `.venv/bin/uvicorn app_fastapi:app --app-dir src --port 8000`, then open http://localhost:8000. The whole page (HTML, CSS, JavaScript) is the single file `src/web/index.html`, so colors, wording and options can be changed there.
-- Streamlit front end: `.venv/bin/streamlit run src/app_streamlit.py`, then open http://localhost:8501.
-- Both front ends only call `core.chat_turn`, so they behave the same and share the same history. Each chat, including the model's thinking, is saved as JSON in `history/`.
+- Web front end (FastAPI + HTML): `.venv/bin/uvicorn app_fastapi:app --app-dir src --port 8000`, then open http://localhost:8000. The whole page (HTML, CSS, JavaScript) is the single file `src/web/index.html`, so colors, wording and options can be changed there.
+- The front end only calls `core.chat_turn`, so another one (a CLI, say) could be added. Each chat, including the model's thinking, is saved as JSON in `history/`.
 - Tests: `.venv/bin/pytest -q` (they use stand-ins for Ollama, SearXNG and the web, so they need no model or network).
 
 ## Project layout
@@ -140,7 +139,6 @@ Not done yet: fine-tuning or post-training on your essays and the journal articl
 | `src/web_search.py` | general web search through SearXNG |
 | `src/paper_search.py` | paper search: OpenAlex, ERIC, and SearXNG science engines plus JSTOR and arXiv |
 | `src/app_fastapi.py`, `src/web/index.html` | FastAPI server and the HTML page |
-| `src/app_streamlit.py`, `.streamlit/config.toml` | Streamlit front end and its colors |
 | `scripts/end_of_day.sh`, `scripts/start_searxng.sh` | end-of-day routine; start/stop SearXNG |
 | `tests/` | pytest tests |
 | `history/`, `memory/profiles/`, `personality/self.json`, `data/library/` | your chats, profiles, self-model and the library index; git-ignored because the repository is public |
@@ -165,7 +163,7 @@ A chat has `id`, `model`, `user`, `created`, `title` (the chat name), `rating` (
 
 In the file, `thinking` and `response` are lists of lines that end with a blank line (join the lines with newlines, dropping the last blank one, to get the text), so an editor can fold them like the other slots; `sources` and the search slots are lists or objects and fold already. In memory and in the front ends they are plain strings. `scripts/rewrite_history.py [--backup DIR]` rewrites every chat in `history/` in this format (safe to repeat; it also converts older chats).
 
-Both front ends show `response` as the main text and every other slot as a section that opens and closes. Chats saved before this layout (user text under `content`, role `assistant`, slots `memory` and `library`, or the answer under `content`) still load under the current names and are shown the same way; they are rewritten in the new layout only if you continue them. The layout is defined by `core.MESSAGE_KEYS`.
+The page shows `response` as the main text and every other slot as a section that opens and closes. Chats saved before this layout (user text under `content`, role `assistant`, slots `memory` and `library`, or the answer under `content`) still load under the current names and are shown the same way; they are rewritten in the new layout only if you continue them. The layout is defined by `core.MESSAGE_KEYS`.
 
 ## Follow-up questions
 
@@ -208,7 +206,7 @@ Two independent checkboxes (use none, one or both, with or without RAG):
 
 ## Look and feel
 
-- Light green on both front ends: the colors are CSS variables at the top of `src/web/index.html` and `.streamlit/config.toml` for Streamlit. Streamlit cannot restructure the page; the FastAPI + HTML front end can, and is the route for arbitrary HTML, instructions and widgets. The sidebar's options each carry a visible instruction; the response is the main text of an answer, and context, recalled chats, RAG, web search, papers, thinking and sources are sections that open and close.
+- Light green: the colors are CSS variables at the top of `src/web/index.html`, which also holds any HTML, instructions and widgets you want to change. The sidebar's options each carry a visible instruction; the response is the main text of an answer, and context, recalled chats, RAG, web search, papers, thinking and sources are sections that open and close.
 
 ## End-of-day routine
 

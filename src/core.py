@@ -3,7 +3,7 @@
 `chat_turn` runs a whole question and answer: it rewrites follow-ups, searches the library, web
 and scholarly sources, filters web and paper results for relevance, builds the context (identity,
 self-model, profile, earlier chats, results), streams the reply and saves the turn with a slot for
-each of these (see MESSAGE_KEYS). Any front end (Streamlit, FastAPI, CLI) should only call the
+each of these (see MESSAGE_KEYS). Any front end (FastAPI, CLI) should only call the
 functions here.
 """
 

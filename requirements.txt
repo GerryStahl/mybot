@@ -1,5 +1,4 @@
 ollama
-streamlit
 pytest
 ruff
 bm25s==0.3.2
