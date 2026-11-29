@@ -9,6 +9,7 @@ import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
@@ -29,6 +30,9 @@ class ChatRequest(BaseModel):
     user: str = core.DEFAULT_USER
     use_memory: bool = True
     use_library: bool = False
+    use_web: bool = False
+    use_papers: bool = False
+    relevance: Literal["off", "balanced", "strict"] = "strict"
 
 
 class UserRequest(BaseModel):
@@ -51,14 +55,21 @@ def event(kind: str, **data) -> bytes:
 
 
 def stream_chat(request: ChatRequest) -> Iterator[bytes]:
-    """Newline-delimited JSON events: session, searched, thinking, content, done | error."""
+    """Newline-delimited JSON events: session, status, searched, notice, context, thinking,
+    content, done | error. "context" carries the options, memory documents and search results."""
     try:
         session = get_session(request.session_id, core.slug(request.user))
         session["user"] = core.slug(request.user)
         core.load_profile(session["user"])
         yield event("session", id=session["id"], title=session["title"])
         for kind, text in core.chat_turn(
-            session, request.message, request.use_memory, request.use_library
+            session,
+            request.message,
+            request.use_memory,
+            request.use_library,
+            request.use_web,
+            request.use_papers,
+            request.relevance,
         ):
             yield event(kind, text=text)
         last = session["messages"][-1]
@@ -67,6 +78,7 @@ def stream_chat(request: ChatRequest) -> Iterator[bytes]:
             title=session["title"],
             sources=last.get("sources", []),
             left=core.MAX_QUESTIONS - core.question_count(session),
+            message=last,  # the saved record, so the page can show exactly what was stored
         )
     except Exception as error:  # Ollama not running, model missing, chat full, ...
         yield event("error", message=str(error))
@@ -79,7 +91,8 @@ def index() -> FileResponse:
 
 @app.get("/api/state")
 def state() -> dict:
-    core.load_profile(core.DEFAULT_USER)  # make sure there is at least one profile
+    if not core.list_users():
+        core.load_profile(core.DEFAULT_USER)  # creates an empty profile to edit
     return {
         "model": core.MODEL,
         "users": core.list_users(),

@@ -18,7 +18,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; height: 100vh; display: flex; background: var(--bg); color: var(--text);
          font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
-  aside { width: 300px; flex: none; background: var(--panel); border-right: 1px solid var(--line);
+  aside { width: 330px; flex: none; background: var(--panel); border-right: 1px solid var(--line);
           padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
   aside h1 { margin: 0; font-size: 1.6rem; }
   .muted { color: var(--muted); font-size: .85rem; }
@@ -33,9 +33,10 @@
            background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
   .row { display: flex; gap: 6px; }
   .options { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
-  .options h2, aside h2 { margin: 0 0 6px; font-size: .95rem; }
+  .options h2, aside h2 { margin: 0 0 6px; font-size: .95rem; white-space: nowrap; }
   .options label { display: block; font-weight: 600; }
-  .options .hint { margin: 2px 0 10px 26px; }
+  .options .hint { margin: 0 0 8px 26px; font-size: .8rem; line-height: 1.35; }
+  .options select { margin: 2px 0; }
   .options input { accent-color: var(--accent); width: 17px; height: 17px; margin-right: 8px; vertical-align: -3px; }
   main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   header { padding: 12px 24px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between;
@@ -50,9 +51,14 @@
   .msg code { background: #e3f0dc; padding: 1px 4px; border-radius: 4px; }
   .msg pre code { padding: 0; background: none; }
   details { margin: 4px 0; color: var(--muted); font-size: .9rem; }
+  details details { margin: 2px 0; }
+  .msg blockquote { margin: .3em 0; padding: 2px 10px; border-left: 3px solid var(--line); color: var(--text); font-size: .88rem; }
+  .msg li { margin: .3em 0; }
+  .response { margin: 6px 0; }
   details summary { cursor: pointer; }
   .searched { color: var(--muted); font-size: .85rem; font-style: italic; }
   .error { color: #a12; }
+  a { color: var(--accent-dark); }
   .composer { padding: 12px 24px 18px; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: flex-end; }
   .composer textarea { resize: none; max-height: 200px; }
   .hidden { display: none; }
@@ -75,10 +81,26 @@
   <div class="options">
     <h2>Options for your next message</h2>
     <label><input type="checkbox" id="memory" checked>Use memory</label>
-    <div class="muted hint">MYbot also considers its self-model, your profile and your earlier chats.</div>
+    <div class="muted hint">Adds MYbot's self-model, your profile and earlier chats.</div>
     <label><input type="checkbox" id="library">Search the library</label>
-    <div class="muted hint" id="libhint">Click here to search the ijCSCL articles and Gerry Stahl's e-library as part of
-      your question. MYbot then answers from the passages found and cites them.</div>
+    <div class="muted hint" id="libhint">Click here to search the ijCSCL and e-library documents as part of your
+      question. MYbot cites what it finds.</div>
+    <label><input type="checkbox" id="web">Search the web</label>
+    <div class="muted hint">Gives MYbot titles, links and snippets from the open web (needs SearXNG:
+      scripts/start_searxng.sh).</div>
+    <label><input type="checkbox" id="papers">Find papers</label>
+    <div class="muted hint">Lists scholarly works with citations and links: OpenAlex, ERIC, Semantic Scholar, Crossref,
+      arXiv, JSTOR. Often best as a follow-up.</div>
+    <label for="relevance" style="margin-top:6px">Relevance filter</label>
+    <select id="relevance">
+      <option value="strict">Strict: only direct hits</option>
+      <option value="balanced">Balanced: also related</option>
+      <option value="off">Off: show everything</option>
+    </select>
+    <div class="muted hint" style="margin-left:0;margin-top:4px">The model scores each web and paper result against your
+      question and the chat so far, and drops the rest (adds about 10 seconds). Dropped ones stay listed under
+      "Filtered out".</div>
+    <div class="muted" style="font-size:.78rem">Web and paper searches send your question to outside services.</div>
   </div>
 
   <div>
@@ -102,9 +124,12 @@ let sessionId = null, maxQuestions = 8, busy = false, questionsLeft = 8;
 
 // --- minimal, safe Markdown: everything is escaped first, then a few patterns are turned into tags
 function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function linkify(escaped) {  // URLs in already-escaped text become links that open in a new tab
+  return escaped.replace(/https?:\/\/[^\s<]*[^\s<.,;)]/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+}
 function inline(t) {
-  return esc(t).replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  return linkify(esc(t).replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>"));
 }
 function markdown(src) {
   const out = [], lines = src.split("\n");
@@ -135,16 +160,78 @@ function bubble(role) {
   $("messages").appendChild(div);
   return div;
 }
+// An assistant message is a record with one slot per kind of content (see core.MESSAGE_KEYS). The response is
+// always shown; every other slot is a section that opens and closes.
+function section(title, body, open = false) {
+  return `<details class="slot"${open ? " open" : ""}><summary>${title}</summary>${body}</details>`;
+}
 function sourcesHtml(sources) {
-  return `<details><summary>Library sources</summary><ul>${sources.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></details>`;
+  return section(`Sources (${sources.length})`, `<ul>${sources.map((s) => `<li>${linkify(esc(s))}</li>`).join("")}</ul>`);
+}
+function memoryHtml(items) {
+  const names = { identity: "Identity", "self-model": "Self-model", profile: "Profile", earlier_session: "Earlier chat" };
+  return "<ul>" + items.map((i) => {
+    const what = i.kind === "earlier_session" ? `${esc(i.title)} (${esc(i.created)})` : esc(i.source);
+    const label = `${names[i.kind] || esc(i.kind)}: ${what}, ${i.chars} characters`;
+    return "<li>" + (i.content ? `<details><summary>${label}</summary><pre>${esc(JSON.stringify(i.content, null, 2))}</pre></details>` : label) + "</li>";
+  }).join("") + "</ul>";
+}
+function libraryHtml(results) {
+  if (!results.length) return '<div class="muted">No results.</div>';
+  return "<ol>" + results.map((r) => `<li><strong>${esc(r.cite || "")}</strong> ${esc(r.title || "")}`
+    + (r.score != null ? ` <span class="muted">(score ${r.score})</span>` : "")
+    + `<br><span class="muted">${linkify(esc(r.reference || ""))}</span>`
+    + (r.passages || []).map((p) => `<blockquote>${esc(p.text)}</blockquote>`).join("") + "</li>").join("") + "</ol>";
+}
+// Web and paper results are listed in rank order; with the relevance filter on, the dropped ones are shown apart.
+function split(results) {
+  const judged = results.some((r) => r.relevance);
+  return { judged, kept: results.filter((r) => !r.relevance || r.relevance.kept), dropped: results.filter((r) => r.relevance && !r.relevance.kept) };
+}
+function score(r) { return r.relevance ? ` <span class="muted">(relevance ${r.relevance.score})</span>` : ""; }
+function resultList(results, item) {
+  const { judged, kept, dropped } = split(results);
+  let h = kept.length ? "<ol>" + kept.map((r) => `<li>${item(r)}${score(r)}</li>`).join("") + "</ol>"
+                      : `<div class="muted">${judged ? "No relevant results." : "No results."}</div>`;
+  if (dropped.length) h += `<details><summary>Filtered out (${dropped.length})</summary><ol>` + dropped.map((r) =>
+    `<li>${item(r)}${score(r)}<br><span class="muted">${esc(r.relevance.reason || "")}</span></li>`).join("") + "</ol></details>";
+  return h;
+}
+function webHtml(results) {
+  return resultList(results, (r) => `${linkify(esc(r.title + " - " + r.url))}<br><span class="muted">${esc(r.snippet || "")}</span>`);
+}
+function papersHtml(results) {
+  return resultList(results, (r) => `${linkify(esc(r.reference))}<br><span class="muted">${esc(r.source)}`
+    + (r.cited_by ? `, cited by ${r.cited_by}` : "") + (r.abstract ? ` &ndash; ${esc(r.abstract)}` : "") + "</span>");
+}
+function counts(results) {
+  const { judged, kept } = split(results);
+  return judged ? `${kept.length} of ${results.length} kept` : `${results.length}`;
+}
+function slotsHtml(m) {
+  const o = m.options || {};
+  let h = "";
+  if (m.options) {
+    const on = ["memory", "library", "web", "papers"].filter((k) => o[k]);
+    if (o.filter && o.filter !== "off" && (o.web || o.papers)) on.push("filter: " + o.filter);
+    h += `<div class="searched">Options: ${on.length ? on.join(", ") : "none"}${o.user ? " &middot; talking with " + esc(o.user) : ""}</div>`;
+  }
+  if (m.searched_for) h += `<div class="searched">Searched for: ${esc(m.searched_for)}</div>`;
+  for (const n of m.notices || []) h += `<div class="error">${esc(n)}</div>`;
+  if (m.memory) h += section(`Memory (${m.memory.length} document${m.memory.length === 1 ? "" : "s"})`, memoryHtml(m.memory));
+  if (m.library || o.library) h += section(`Library (${(m.library || []).length})`, libraryHtml(m.library || []));
+  if (m.web || o.web) h += section(`Web search (${counts(m.web || [])})`, webHtml(m.web || []));
+  if (m.papers || o.papers) h += section(`Papers (${counts(m.papers || [])})`, papersHtml(m.papers || []));
+  return h;
+}
+function assistantHtml(m) {
+  return slotsHtml(m) + (m.thinking ? section("Thinking", markdown(m.thinking)) : "")
+    + `<div class="response">${markdown(m.response ?? m.content ?? "")}</div>`
+    + (m.sources && m.sources.length ? sourcesHtml(m.sources) : "");
 }
 function renderMessage(m) {
   const div = bubble(m.role);
-  if (m.role === "user") { div.textContent = m.content; return; }
-  if (m.searched_for) div.insertAdjacentHTML("beforeend", `<div class="searched">Searched for: ${esc(m.searched_for)}</div>`);
-  if (m.thinking) div.insertAdjacentHTML("beforeend", `<details><summary>Thinking</summary>${markdown(m.thinking)}</details>`);
-  div.insertAdjacentHTML("beforeend", markdown(m.content));
-  if (m.sources && m.sources.length) div.insertAdjacentHTML("beforeend", sourcesHtml(m.sources));
+  if (m.role === "user") div.textContent = m.content; else div.innerHTML = assistantHtml(m);
 }
 function scrollDown() { $("messages").scrollTop = $("messages").scrollHeight; }
 function setLeft(left) {
@@ -196,19 +283,19 @@ async function send() {
   busy = true; $("send").disabled = true; $("input").value = "";
   bubble("user").textContent = text;
   const reply = bubble("assistant");
-  const searched = document.createElement("div"); searched.className = "searched";
-  const details = document.createElement("details"); details.open = true; details.className = "hidden";
-  details.innerHTML = "<summary>Thinking</summary>";
-  const thinkBox = document.createElement("div"); details.appendChild(thinkBox);
-  const answer = document.createElement("div");
-  reply.append(searched, details, answer);
-  answer.innerHTML = `<span class="muted">${$("library").checked ? "Searching the library..." : "Thinking..."}</span>`;
+  reply.innerHTML = '<div class="slots"></div><details class="slot hidden" open><summary>Thinking</summary><div class="think"></div></details><div class="response"></div>';
+  const slotsBox = reply.querySelector(".slots"), details = reply.querySelector("details"),
+        thinkBox = reply.querySelector(".think"), answer = reply.querySelector(".response");
+  const anySearch = $("library").checked || $("web").checked || $("papers").checked;
+  answer.innerHTML = `<span class="muted">${anySearch ? "Searching..." : "Thinking..."}</span>`;
+  let searchedText = "";
+  const notices = [];
   let thinking = "", content = "", left = null;
   try {
     const response = await fetch("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: text, session_id: sessionId, user: $("user").value,
-                             use_memory: $("memory").checked, use_library: $("library").checked }),
+                             use_memory: $("memory").checked, use_library: $("library").checked, use_web: $("web").checked, use_papers: $("papers").checked, relevance: $("relevance").value }),
     });
     const reader = response.body.getReader(), decoder = new TextDecoder();
     let buffer = "";
@@ -220,12 +307,15 @@ async function send() {
       for (const line of lines.filter(Boolean)) {
         const e = JSON.parse(line);
         if (e.type === "session") { sessionId = e.id; }
-        else if (e.type === "searched") { searched.textContent = "Searched for: " + e.text; }
+        else if (e.type === "status") { if (!content) answer.innerHTML = `<span class="muted">${esc(e.text)}</span>`; }
+        else if (e.type === "searched") { searchedText = e.text; slotsBox.innerHTML = slotsHtml({ searched_for: searchedText }); }
+        else if (e.type === "notice") { notices.push(e.text); slotsBox.insertAdjacentHTML("beforeend", `<div class="error">${esc(e.text)}</div>`); }
+        else if (e.type === "context") { slotsBox.innerHTML = slotsHtml({ ...e.text, searched_for: searchedText, notices }); }
         else if (e.type === "thinking") { thinking += e.text; details.classList.remove("hidden"); thinkBox.innerHTML = markdown(thinking); }
         else if (e.type === "content") { content += e.text; answer.innerHTML = markdown(content); }
         else if (e.type === "done") {
-          $("title").textContent = e.title; left = e.left; details.open = false;
-          if (e.sources.length) reply.insertAdjacentHTML("beforeend", sourcesHtml(e.sources));
+          $("title").textContent = e.title; left = e.left;
+          reply.innerHTML = assistantHtml(e.message);  // show exactly what was saved
         }
         else if (e.type === "error") { answer.innerHTML = `<span class="error">Could not get a reply: ${esc(e.message)}</span>`; }
         scrollDown();

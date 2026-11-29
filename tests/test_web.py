@@ -18,8 +18,11 @@ def test_chat_streams_events_and_rejects_bad_session_ids(monkeypatch):
 
     response = client.post("/api/chat", json={"message": "hello", "use_memory": False})
     events = [json.loads(line) for line in response.text.splitlines()]
-    assert [e["type"] for e in events] == ["session", "content", "done"]
+    assert [e["type"] for e in events] == ["session", "context", "content", "done"]
     assert events[-1]["left"] == core.MAX_QUESTIONS - 1
+    saved = events[-1]["message"]
+    assert saved["response"] == "Hi there" and saved["options"]["memory"] is False
+    assert events[1]["text"]["options"] == saved["options"]
 
     assert client.get("/api/sessions/..%2Fsecret").status_code == 404
     assert client.get("/").status_code == 200

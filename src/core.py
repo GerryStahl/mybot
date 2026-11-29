@@ -1,14 +1,20 @@
-"""UI-independent core for MYbot: streaming chat with Ollama and JSON session history.
+"""UI-independent core for MYbot: one chat turn with Ollama, memory, search and JSON history.
 
-Any front end (Streamlit, FastAPI, CLI) should only call the functions here.
+`chat_turn` runs a whole question and answer: it rewrites follow-ups, searches the library, web
+and scholarly sources, filters web and paper results for relevance, builds the context (identity,
+self-model, profile, earlier chats, results), streams the reply and saves the turn with a slot for
+each of these (see MESSAGE_KEYS). Any front end (Streamlit, FastAPI, CLI) should only call the
+functions here.
 """
 
 import json
 import re
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import ollama
 
@@ -41,8 +47,50 @@ def new_session(user: str = DEFAULT_USER) -> dict:
         "user": user,
         "created": now.isoformat(timespec="seconds"),
         "title": "New chat",
-        "messages": [],  # {"role", "content", "thinking"?, "time"}
+        "messages": [],  # see add_message for the layout of user and assistant messages
     }
+
+
+# Keys of an assistant message, in the order they are saved. Each slot holds what one option or
+# stage contributed, so searches and context can be compared and evaluated afterwards:
+#   options       the choices made for this question (memory/library/web/papers, person, model)
+#   searched_for  the standalone question searched for, if it differs from the question
+#   memory        documents included in the context (identity, self-model, profile, past chats)
+#   context_chars size of the system prompt
+#   library, web, papers   what each search returned, in rank order; with the relevance filter on,
+#                 web and paper results carry {relevance: {score, kept, reason?}} and only the
+#                 kept ones went into the prompt and "sources"
+#   filter        how the relevance filter ran (model, threshold, results judged and kept, seconds)
+#   notices       searches that failed in whole or in part
+#   thinking, response     the model's reasoning and its answer
+#   sources       the references shown to the user (library, web and paper results combined)
+MESSAGE_KEYS = (
+    "role",
+    "time",
+    "content",
+    "options",
+    "searched_for",
+    "memory",
+    "context_chars",
+    "library",
+    "web",
+    "papers",
+    "filter",
+    "notices",
+    "thinking",
+    "response",
+    "sources",
+)
+
+
+def _ordered(message: dict) -> dict:
+    known = {key: message[key] for key in MESSAGE_KEYS if key in message}
+    return {**known, **{k: v for k, v in message.items() if k not in known}}
+
+
+def message_text(message: dict) -> str:
+    """What was said: a user's question or an assistant's response (older chats use "content")."""
+    return message.get("response", message.get("content", ""))
 
 
 def add_message(
@@ -52,23 +100,35 @@ def add_message(
     thinking: str = "",
     sources: list[str] | None = None,
     searched_for: str = "",
+    **slots: Any,
 ) -> None:
-    now = datetime.now().isoformat(timespec="seconds")
-    message = {"role": role, "content": content, "time": now}
-    if thinking:
-        message["thinking"] = thinking
-    if sources:
-        message["sources"] = sources  # library documents retrieved for this answer
-    if searched_for:
-        message["searched_for"] = searched_for  # standalone form of a follow-up question
-    session["messages"].append(message)
+    """Append a message. A user message is {role, time, content}; an assistant message keeps its
+    answer under "response" and any non-empty `slots` (see MESSAGE_KEYS) beside it."""
+    message = {"role": role, "time": datetime.now().isoformat(timespec="seconds")}
+    if role == "user":
+        message["content"] = content
+    else:
+        unknown = set(slots) - set(MESSAGE_KEYS)
+        if unknown:
+            raise TypeError(f"Unknown message slots: {sorted(unknown)}")
+        extra = {"searched_for": searched_for, "thinking": thinking, "sources": sources, **slots}
+        searches = ("library", "web", "papers")  # an empty list means: searched, found nothing
+        message.update(
+            {
+                k: v
+                for k, v in extra.items()
+                if v not in (None, "", {}) and (v != [] or k in searches)
+            }
+        )
+        message["response"] = content
+    session["messages"].append(_ordered(message))
     if role == "user" and session["title"] == "New chat":
         session["title"] = re.sub(r"\s+", " ", content).strip()[:60] or "New chat"
 
 
 def model_messages(session: dict, system: str = "") -> list[dict]:
     """Role/content dicts for Ollama, with an optional leading system message."""
-    messages = [{"role": m["role"], "content": m["content"]} for m in session["messages"]]
+    messages = [{"role": m["role"], "content": message_text(m)} for m in session["messages"]]
     return [{"role": "system", "content": system}, *messages] if system else messages
 
 
@@ -80,7 +140,12 @@ def save_session(session: dict, history_dir: Path = HISTORY_DIR) -> Path:
 
 
 def load_session(session_id: str, history_dir: Path = HISTORY_DIR) -> dict:
-    return json.loads((history_dir / f"{session_id}.json").read_text(encoding="utf-8"))
+    session = json.loads((history_dir / f"{session_id}.json").read_text(encoding="utf-8"))
+    for i, m in enumerate(session["messages"]):
+        if m["role"] == "assistant" and "content" in m:  # older chats: the answer was "content"
+            fixed = {k: v for k, v in m.items() if k != "content"} | {"response": m["content"]}
+            session["messages"][i] = _ordered(fixed)
+    return session
 
 
 def list_sessions(history_dir: Path = HISTORY_DIR) -> list[dict]:
@@ -112,7 +177,10 @@ def _read_json(path: Path, default: dict) -> dict:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(default, indent=2, ensure_ascii=False), encoding="utf-8")
         return dict(default)
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path} is not valid JSON ({error}). Fix it and send again.") from error
 
 
 def load_self(personality_dir: Path = PERSONALITY_DIR) -> dict:
@@ -153,61 +221,111 @@ def _format_fields(title: str, data: dict) -> str:
     return "\n".join(lines)
 
 
-def recall_sessions(
+def recalled_sessions(
     current_id: str,
     history_dir: Path = HISTORY_DIR,
     max_sessions: int = 5,
     max_chars: int = 6000,
     max_thinking: int = 300,
-) -> str:
-    """Condense the most recent earlier sessions (including shortened thinking) into text.
+) -> list[tuple[dict, str]]:
+    """The most recent earlier sessions as (description, condensed text), newest first.
 
-    Newest sessions come first and the text stops at `max_chars` so the context stays small.
+    The text includes shortened thinking and stops at `max_chars` so the context stays small.
     """
-    parts, used = [], 0
+    recalled, used = [], 0
     for item in list_sessions(history_dir):
         if item["id"] == current_id:
             continue
-        if len(parts) >= max_sessions or used >= max_chars:
+        if len(recalled) >= max_sessions or used >= max_chars:
             break
         session = load_session(item["id"], history_dir)
         lines = [f"[{session['created']}] {session['title']}"]
         for m in session["messages"]:
             if m.get("thinking"):
                 lines.append(f"  (thinking) {m['thinking'][:max_thinking].strip()}")
-            lines.append(f"  {m['role']}: {m['content']}")
+            lines.append(f"  {m['role']}: {message_text(m)}")
         text = "\n".join(lines)
-        parts.append(text[: max_chars - used])
+        clipped = text[: max_chars - used]
         used += len(text) + 2  # the blank line between sessions
-    return "\n\n".join(parts)
+        recalled.append(
+            (
+                {
+                    "kind": "earlier_session",
+                    "session_id": item["id"],
+                    "title": item["title"],
+                    "created": item["created"],
+                    "chars": len(clipped),
+                },
+                clipped,
+            )
+        )
+    return recalled
 
 
-def build_system_prompt(
+def recall_sessions(current_id: str, history_dir: Path = HISTORY_DIR, **limits: int) -> str:
+    return "\n\n".join(text for _, text in recalled_sessions(current_id, history_dir, **limits))
+
+
+def _shown(path: Path) -> str:
+    return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
+
+
+def build_context(
     session: dict,
     history_dir: Path = HISTORY_DIR,
     memory_dir: Path = MEMORY_DIR,
     personality_dir: Path = PERSONALITY_DIR,
     modelfile: Path = MODELFILE,
-    library: str = "",
+    retrieved: str = "",
     memory: bool = True,
-) -> str:
-    """Identity, plus (if `memory`) self-model, profile, past sessions, plus library passages."""
-    sections = [base_prompt(modelfile)]
+) -> tuple[str, list[dict]]:
+    """The system prompt, and a list describing each document that went into it.
+
+    Always the Modelfile identity; if `memory`, also the self-model, the profile of the current
+    user and the most recent earlier sessions; then the retrieved sources, if any. Profiles and
+    the self-model are saved in full because they change over time; earlier sessions are
+    identified by id (their text is in their own history file).
+    """
+    identity = base_prompt(modelfile)
+    sections = [identity]
+    items = [{"kind": "identity", "source": "Modelfile SYSTEM", "chars": len(identity)}]
     if memory:
         user = session.get("user", DEFAULT_USER)
-        sections += [
-            _format_fields("Your self-model", load_self(personality_dir)),
-            _format_fields(
-                f"Profile of the person you are talking with ({user})",
-                load_profile(user, memory_dir),
-            ),
+        self_model, profile = load_self(personality_dir), load_profile(user, memory_dir)
+        self_text = _format_fields("Your self-model", self_model)
+        profile_text = _format_fields(
+            f"Profile of the person you are talking with ({user})", profile
+        )
+        sections += [self_text, profile_text]
+        items += [
+            {
+                "kind": "self-model",
+                "source": _shown(personality_dir / "self.json"),
+                "chars": len(self_text),
+                "content": self_model,
+            },
+            {
+                "kind": "profile",
+                "user": user,
+                "source": _shown(memory_dir / "profiles" / f"{slug(user)}.json"),
+                "chars": len(profile_text),
+                "content": profile,
+            },
         ]
-        recalled = recall_sessions(session["id"], history_dir)
+        recalled = recalled_sessions(session["id"], history_dir)
         if recalled:
-            sections.append("Memory of earlier sessions (most recent first):\n" + recalled)
-    if library:
-        sections.append(library)
-    return "\n\n".join(sections)
+            sections.append(
+                "Memory of earlier sessions (most recent first):\n"
+                + "\n\n".join(text for _, text in recalled)
+            )
+            items += [info for info, _ in recalled]
+    if retrieved:
+        sections.append(retrieved)
+    return "\n\n".join(sections), items
+
+
+def build_system_prompt(*args: Any, **kwargs: Any) -> str:
+    return build_context(*args, **kwargs)[0]
 
 
 # --- Library: retrieval from the e-library and ijCSCL index (data/library) ---------------------
@@ -216,7 +334,8 @@ LIBRARY_INSTRUCTIONS = (
     "Library passages retrieved for the user's latest question follow. Base your answer on them "
     "where relevant, cite with the in-text citation given for each passage (never invent "
     "citations or page numbers), paraphrase summaries rather than quoting them, and say so if "
-    "the passages do not answer the question."
+    "the passages do not answer the question. Never mention the bracketed numbers; refer to "
+    "works by author and year or title."
 )
 _searcher = None
 
@@ -257,6 +376,84 @@ def library_sources(results: list[dict]) -> list[str]:
     return [f"{r['cite']} {r['title']}" for r in results]
 
 
+# --- Web and papers: SearXNG general search, and scholarly sources (see web_search.py) ---------
+
+WEB_INSTRUCTIONS = (
+    "Web search results retrieved for the user's latest question follow, as [W1], [W2], ... "
+    "Each gives a title, link and short snippet from the open web, whose reliability varies. "
+    "Use them to inform your answer, name the site or link when you rely on one, never invent "
+    "links, do not claim more than the snippet shows, and say so if they do not answer the "
+    "question. Never mention the bracketed labels; refer to results by site or title."
+)
+PAPERS_INSTRUCTIONS = (
+    "Scholarly sources retrieved for the user's latest question follow, as [P1], [P2], ... "
+    "(OpenAlex, ERIC, Semantic Scholar, Crossref, arXiv, JSTOR). Each gives citation data, a link "
+    "and, for most, an abstract or snippet, not the paper. Cite works as (Author, year) and give "
+    "the link when you point the user to a source. Never invent authors, years, links or DOIs, "
+    "do not claim what a paper says beyond what is shown, say which results look off-topic, and "
+    "say so if none answers the question. Never mention the bracketed labels; refer to works by "
+    "author and year or title."
+)
+
+
+def search_web(query: str, **kwargs) -> list[dict]:
+    from web_search import search_web as run
+
+    return run(query, **kwargs)
+
+
+def search_papers(query: str) -> tuple[list[dict], list[str]]:
+    from paper_search import search_papers as run
+
+    return run(query)
+
+
+def _nothing_found(what: str, dropped: int) -> str:
+    if dropped:
+        return (
+            f"The {what} found {dropped} results, but all were judged not relevant to the "
+            "question; say there were no relevant results rather than guess."
+        )
+    return f"The {what} found no results for the question; say so rather than guess."
+
+
+def format_web_context(results: list[dict], searched_for: str = "", dropped: int = 0) -> str:
+    if not results:
+        return _nothing_found("web search", dropped)
+    lines = [WEB_INSTRUCTIONS, ""]
+    if searched_for:
+        lines += [f"(The web search was for: {searched_for})", ""]
+    for n, r in enumerate(results, 1):
+        lines.append(f"[W{n}] {r['title']} - {r['url']}")
+        if r["snippet"]:
+            lines.append(f"    {r['snippet']}")
+    return "\n".join(lines)
+
+
+def format_papers_context(results: list[dict], searched_for: str = "", dropped: int = 0) -> str:
+    if not results:
+        return _nothing_found("scholarly search", dropped)
+    lines = [PAPERS_INSTRUCTIONS, ""]
+    if searched_for:
+        lines += [f"(The scholarly search was for: {searched_for})", ""]
+    for n, r in enumerate(results, 1):
+        extra = f", cited by {r['cited_by']}" if r.get("cited_by") else ""
+        lines.append(f"[P{n}] {r['cite']} {r['reference']}{extra}")
+        if r["open_access_url"] and r["open_access_url"] != r["url"]:
+            lines.append(f"    Open access: {r['open_access_url']}")
+        if r["abstract"]:
+            lines.append(f"    Abstract: {r['abstract']}")
+    return "\n".join(lines)
+
+
+def web_sources(results: list[dict]) -> list[str]:
+    return [f"{r['title']} - {r['url']}" for r in results]
+
+
+def paper_sources(results: list[dict]) -> list[str]:
+    return [r["reference"] for r in results]
+
+
 # --- Conversation: follow-up questions and one full turn ---------------------------------------
 
 MAX_QUESTIONS = 8  # per chat, as in CSCLbot; keeps the prompt well inside the 32k context
@@ -264,7 +461,7 @@ HISTORY_TURNS = 3  # earlier question/answer pairs shown to the query rewriter
 HISTORY_ANSWER_CHARS = 1200
 REWRITE_SYSTEM = (
     "Rewrite the user's last question as ONE standalone question that can be understood without "
-    "the conversation, to search a library on computer-supported collaborative learning. Resolve "
+    "the conversation, to search a library or the scholarly literature. Resolve "
     "references such as 'that', 'it', 'those studies' or 'the second one' using the conversation, "
     "and keep the user's key terms. If the last question is already standalone or starts a new "
     "topic, return it unchanged. Output only the question."
@@ -279,14 +476,16 @@ def question_count(session: dict) -> int:
     return sum(1 for m in session["messages"] if m["role"] == "user")
 
 
-def format_history(session: dict, turns: int = HISTORY_TURNS) -> str:
+def format_history(
+    session: dict, turns: int = HISTORY_TURNS, answer_chars: int = HISTORY_ANSWER_CHARS
+) -> str:
     """The last `turns` question/answer pairs as text."""
     pairs, question = [], None
     for m in session["messages"]:
         if m["role"] == "user":
-            question = m["content"]
+            question = message_text(m)
         elif question is not None:
-            pairs.append(f"Q: {question}\nA: {m['content'][:HISTORY_ANSWER_CHARS]}")
+            pairs.append(f"Q: {question}\nA: {message_text(m)[:answer_chars]}")
             question = None
     return "\n\n".join(pairs[-turns:])
 
@@ -309,34 +508,227 @@ def standalone_question(question: str, session: dict, model: str = MODEL) -> str
     return text if 0 < len(text) <= 400 else question
 
 
+# --- Relevance filter: the model judges web and paper results against the chat topic ----------
+
+RELEVANCE_LEVELS = {"off": None, "balanced": 2, "strict": 3}  # minimum score (0-3) to keep a result
+
+
+def relevance_system(minimum: int) -> str:
+    return (
+        "You judge whether search results are relevant to a conversation. Be strict: the user "
+        "wants only results that directly help answer the question, within the topic of the "
+        "conversation. Judge only from the title and abstract or snippet shown. Score every "
+        "result 0-3: 3 = directly addresses the question, covering its main aspects; "
+        "2 = relevant to part of the question or to the same field, but from a narrower or "
+        "different angle; 1 = shares keywords but is about a different topic or field; "
+        "0 = unrelated. Then give a reason of at most 8 words for each result that scored "
+        f"below {minimum}, and for no other."
+    )
+
+
+_SCORES = {
+    "type": "object",
+    "additionalProperties": {"type": "integer", "minimum": 0, "maximum": 3},
+}
+_REASONS = {"type": "object", "additionalProperties": {"type": "string"}}
+RELEVANCE_SCHEMA = {
+    "type": "object",
+    "properties": {"scores": _SCORES, "reasons": _REASONS},
+    "required": ["scores", "reasons"],
+}
+
+
+def judge_relevance(
+    question: str, session: dict, items: dict[str, str], model: str = MODEL, minimum: int = 3
+) -> dict[str, dict]:
+    """Score each labelled result text 0-3 for relevance to the question and the chat so far.
+
+    Returns {label: {"score": int, "reason": str}}; labels the model skipped are left out.
+    """
+    history = format_history(session, answer_chars=400) or "(none)"
+    listing = "\n".join(f"[{label}] {text}" for label, text in items.items())
+    reply = ollama.chat(
+        model=model,
+        messages=[
+            {"role": "system", "content": relevance_system(minimum)},
+            {
+                "role": "user",
+                "content": f"Conversation so far:\n{history}\n\nQuestion searched: {question}"
+                f"\n\nResults:\n{listing}",
+            },
+        ],
+        think=False,
+        format=RELEVANCE_SCHEMA,
+        options={"temperature": 0, "num_predict": 3000},
+    )
+    data = json.loads(reply.message.content)
+    return {
+        label: {"score": int(data["scores"][label]), "reason": data["reasons"].get(label, "")}
+        for label in items
+        if label in data["scores"]
+    }
+
+
+def apply_relevance(
+    results: list[dict], prefix: str, judgments: dict[str, dict], minimum: int
+) -> None:
+    """Record each judgment on its result; results the model skipped are kept, unjudged."""
+    for n, result in enumerate(results, 1):
+        if judgment := judgments.get(f"{prefix}{n}"):
+            result["relevance"] = {
+                "score": judgment["score"],
+                "kept": judgment["score"] >= minimum,
+                **({"reason": judgment["reason"]} if judgment["reason"] else {}),
+            }
+
+
+def kept(results: list[dict]) -> list[dict]:
+    return [r for r in results if r.get("relevance", {}).get("kept", True)]
+
+
+def _url_key(url: str) -> str:
+    """The same paper has many URLs (arXiv abs/pdf/html, JSTOR stable pages); reduce to one key."""
+    if match := re.search(r"arxiv\.org/(?:abs|pdf|html)/([\w.\-/]+?)(?:v\d+)?(?:\.pdf)?$", url):
+        return "arxiv:" + match.group(1)
+    if match := re.search(r"jstor\.org/stable/(?:pdf/)?(\w+)", url):
+        return "jstor:" + match.group(1)
+    return re.sub(r"^https?://(www\.)?", "", re.sub(r"[?#].*$", "", url.lower())).rstrip("/")
+
+
+def without_duplicates(web: list[dict], papers: list[dict]) -> list[dict]:
+    """Web results that are not already in the paper list (the paper entry has more detail)."""
+    known = {_url_key(p["url"]) for p in papers}
+    return [r for r in web if _url_key(r["url"]) not in known]
+
+
+def library_slot(results: list[dict]) -> list[dict]:
+    """Library results as saved in a message: ranking, citation data and the passages given."""
+    keep = ("id", "group", "type", "score", "cite", "title", "reference", "pages", "note")
+    slot = []
+    for r in results:
+        item = {k: r[k] for k in keep if r.get(k) is not None}
+        if "score" in item:
+            item["score"] = round(item["score"], 4)
+        item["passages"] = [
+            {k: p[k] for k in ("cite", "pages", "text") if k in p} for p in r.get("passages", [])
+        ]
+        slot.append(item)
+    return slot
+
+
 def chat_turn(
     session: dict,
     prompt: str,
     use_memory: bool = True,
     use_library: bool = False,
+    use_web: bool = False,
+    use_papers: bool = False,
+    relevance: str = "strict",
     model: str = MODEL,
-) -> Iterator[tuple[str, str]]:
+) -> Iterator[tuple[str, Any]]:
     """One question and answer, shared by all front ends; saves the session when finished.
 
-    Yields ("searched", standalone_question) if the library is searched, then ("thinking" |
-    "content", fragment). If anything fails the session is left as it was, and the error is raised.
-    The conversation so far is always sent, so general follow-ups work without the library.
+    Yields ("status", text) while it works, ("searched", standalone_question) if anything is
+    searched, ("notice", message) for a search or filter that failed in whole or in part (the
+    answer goes on without it), then ("context", {options, memory, library, web, papers, filter})
+    once everything that goes into the prompt is known, then ("thinking" | "content", fragment).
+    Unless `relevance` is "off", the model scores web and paper results (0-3) and only those
+    reaching the level's minimum are used: "strict" keeps direct hits (3), "balanced" 2 and up.
+    The saved assistant message holds each of these in its own slot (see MESSAGE_KEYS). If
+    anything else fails the session is left as it was, and the error is raised. The conversation
+    so far is always sent, so general follow-ups work without searching.
     """
     if question_count(session) >= MAX_QUESTIONS:
         raise ConversationLimitError(
             f"This chat has reached {MAX_QUESTIONS} questions. Please start a new chat."
         )
-    library, sources, searched = "", [], ""
-    if use_library:
+    options = {
+        "memory": use_memory,
+        "library": use_library,
+        "web": use_web,
+        "papers": use_papers,
+        "filter": relevance,
+        "user": session.get("user", DEFAULT_USER),
+        "model": model,
+    }
+    retrieved, sources, notices, slots, searched = [], [], [], {}, ""
+    web_results = paper_results = None  # None: not searched, or the search failed
+    if use_library or use_web or use_papers:
         searched = standalone_question(prompt, session, model)
         yield "searched", searched
+        yield "status", "Searching..."
+    shown = searched if searched != prompt else ""
+    if use_library:
         results = search_library(searched)
-        library = format_library_context(results, searched if searched != prompt else "")
-        sources = library_sources(results)
+        retrieved.append(format_library_context(results, shown))
+        sources += library_sources(results)
+        slots["library"] = library_slot(results)
+    if use_web:
+        try:
+            web_results = search_web(searched)
+        except Exception as error:  # SearXNG not running, offline, ...
+            notices.append(f"Web search failed ({error}); answering without it.")
+            retrieved.append("The web search failed; do not claim to have searched the web.")
+            yield "notice", notices[-1]
+    if use_papers:
+        try:
+            paper_results, failed = search_papers(searched)
+            if failed:
+                notices.append(f"Some paper sources did not answer: {', '.join(failed)}.")
+                yield "notice", notices[-1]
+        except Exception as error:
+            notices.append(f"Paper search failed ({error}); answering without it.")
+            retrieved.append("The paper search failed; do not claim to have searched papers.")
+            yield "notice", notices[-1]
+    if web_results and paper_results:
+        web_results = without_duplicates(web_results, paper_results)
+    minimum = RELEVANCE_LEVELS[relevance]
+    if minimum is not None and (web_results or paper_results):
+        items = {
+            f"W{n}": f"{r['title']} - {r['url']}\n    {r['snippet'][:250]}"
+            for n, r in enumerate(web_results or [], 1)
+        }
+        items |= {
+            f"P{n}": f"{r['reference']}\n    {r['abstract'][:250]}"
+            for n, r in enumerate(paper_results or [], 1)
+        }
+        yield "status", f"Judging the relevance of {len(items)} results..."
+        started = time.monotonic()
+        try:
+            judgments = judge_relevance(searched, session, items, model, minimum)
+            apply_relevance(web_results or [], "W", judgments, minimum)
+            apply_relevance(paper_results or [], "P", judgments, minimum)
+            slots["filter"] = {
+                "model": model,
+                "level": relevance,
+                "min_score": minimum,
+                "judged": len(judgments),
+                "kept": sum(
+                    r.get("relevance", {}).get("kept", False)
+                    for r in (web_results or []) + (paper_results or [])
+                ),
+                "seconds": round(time.monotonic() - started, 1),
+            }
+        except Exception as error:  # bad JSON, model error: show everything rather than nothing
+            notices.append(f"Relevance filter failed ({error}); showing all results.")
+            yield "notice", notices[-1]
+    if web_results is not None:
+        used = kept(web_results)
+        retrieved.append(format_web_context(used, shown, len(web_results) - len(used)))
+        sources += web_sources(used)
+        slots["web"] = web_results
+    if paper_results is not None:
+        used = kept(paper_results)
+        retrieved.append(format_papers_context(used, shown, len(paper_results) - len(used)))
+        sources += paper_sources(used)
+        slots["papers"] = paper_results
+    system, memory_items = build_context(
+        session, retrieved="\n\n".join(r for r in retrieved if r), memory=use_memory
+    )
+    yield "context", {"options": options, "memory": memory_items, **slots}
     add_message(session, "user", prompt)
     thinking, answer = "", ""
     try:
-        system = build_system_prompt(session, library=library, memory=use_memory)
         for kind, text in stream_reply(model_messages(session, system), model):
             if kind == "thinking":
                 thinking += text
@@ -347,6 +739,16 @@ def chat_turn(
         session["messages"].pop()
         raise
     add_message(
-        session, "assistant", answer, thinking, sources, searched if searched != prompt else ""
+        session,
+        "assistant",
+        answer,
+        thinking,
+        sources,
+        shown,
+        options=options,
+        memory=memory_items,
+        context_chars=len(system),
+        notices=notices,
+        **slots,
     )
     save_session(session)

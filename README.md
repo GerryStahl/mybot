@@ -115,39 +115,96 @@ nomic-embed-text:latest	137M	274 MB	F16
 
 
 
-## Chat UI
+## Status
 
-- Setup (once): `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then `ollama create mybot -f Modelfile`.
-- Run: `.venv/bin/streamlit run src/app_streamlit.py` and open http://localhost:8501 (Ollama must be running).
-- `src/core.py` holds the chat and history logic with no UI code; `src/app_streamlit.py` is a thin Streamlit layer. A FastAPI + HTML front end can reuse `core.py`.
-- Each chat, including the model's thinking, is saved as JSON in `history/`.
-- FastAPI + HTML version: `.venv/bin/uvicorn app_fastapi:app --app-dir src --port 8000`, then open http://localhost:8000. The server is `src/app_fastapi.py`; the whole page (HTML, CSS, JavaScript) is the single file `src/web/index.html`, so colors, wording and checkboxes can be changed there. Both front ends call `core.chat_turn`, so they behave the same.
+Working: a local chat with the `mybot` model (Inkling 2 Mini) in two front ends; memory (self-model, user profiles, recall of earlier chats); search of the e-library and ijCSCL articles (RAG); web search; paper search; a model-based relevance filter; follow-up questions; and a history that records, for every answer, the options chosen and what each option contributed.
+
+Not done yet: fine-tuning or post-training on your essays and the journal articles; relevance-based (not just recent) recall of earlier chats; filtering of library results; analysis tools for the saved reasoning.
+
+## Running MYbot
+
+- Setup (once): `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then `ollama create mybot -f Modelfile` (Ollama must be running).
+- Library search needs the index in `data/library/` (see Library search). Web search and the SearXNG sources of Find papers need SearXNG (see Web search and Find papers); start it with `scripts/start_searxng.sh`.
+- FastAPI + HTML front end: `.venv/bin/uvicorn app_fastapi:app --app-dir src --port 8000`, then open http://localhost:8000. The whole page (HTML, CSS, JavaScript) is the single file `src/web/index.html`, so colors, wording and options can be changed there.
+- Streamlit front end: `.venv/bin/streamlit run src/app_streamlit.py`, then open http://localhost:8501.
+- Both front ends only call `core.chat_turn`, so they behave the same and share the same history. Each chat, including the model's thinking, is saved as JSON in `history/`.
+- Tests: `.venv/bin/pytest -q` (they use stand-ins for Ollama, SearXNG and the web, so they need no model or network).
+
+## Project layout
+
+| Path | Purpose |
+|---|---|
+| `Modelfile` | MYbot's identity (the SYSTEM prompt) for `ollama create mybot` |
+| `src/core.py` | all chat logic, no UI code: one turn (`chat_turn`), memory and context, history format, follow-up rewriting, relevance filter |
+| `src/library_search.py` | search of the e-library and ijCSCL index (copied from CSCLbot) |
+| `src/web_search.py` | general web search through SearXNG |
+| `src/paper_search.py` | paper search: OpenAlex, ERIC, and SearXNG science engines plus JSTOR and arXiv |
+| `src/app_fastapi.py`, `src/web/index.html` | FastAPI server and the HTML page |
+| `src/app_streamlit.py`, `.streamlit/config.toml` | Streamlit front end and its colors |
+| `scripts/end_of_day.sh`, `scripts/start_searxng.sh` | end-of-day routine; start/stop SearXNG |
+| `tests/` | pytest tests |
+| `history/`, `memory/profiles/`, `personality/self.json`, `data/library/` | your chats, profiles, self-model and the library index; git-ignored because the repository is public |
+| `config/`, `data/`, `learning/` | placeholders for later work |
+
+## History format (one JSON file per chat in `history/`)
+
+A chat has `id`, `model`, `user`, `created`, `title` (the chat name) and `messages`. A user message is `{role, time, content}`. Each assistant message is a record of one turn with a slot for what every option and stage contributed, in this order (slots appear only when used):
+
+| Slot | Holds |
+|---|---|
+| `options` | the choices for this question: `memory`, `library`, `web`, `papers` (true/false), `filter` (off/balanced/strict), `user`, `model` |
+| `searched_for` | the standalone question that was searched, if it differs from the question asked |
+| `memory` | each document in the context: `identity` (Modelfile), `self-model` and `profile` (saved in full, since they change), `earlier_session` (id, title, date), each with its `chars` |
+| `context_chars` | size of the whole system prompt |
+| `library`, `web`, `papers` | what each search returned, in rank order, with the citation data and passages or snippets MYbot was given (library results also have `score`). An empty list means it searched and found nothing. With the relevance filter on, each web and paper result also has `relevance: {score, kept, reason?}` and only the kept ones were used. |
+| `filter` | how the relevance filter ran: `model`, `level` (strict/balanced), `min_score`, results `judged` and `kept`, `seconds` |
+| `notices` | searches that failed in whole or in part |
+| `thinking`, `response` | the model's reasoning and its answer |
+| `sources` | the references shown to the user (library, web and paper results combined) |
+
+Both front ends show `response` as the main text and every other slot as a section that opens and closes. Chats saved before this layout (answer under `content`, no slots) still load and are shown the same way; they are rewritten in the new layout only if you continue them. The layout is defined by `core.MESSAGE_KEYS`.
 
 ## Follow-up questions
 
 - A chat holds up to 8 questions (`core.MAX_QUESTIONS`, as in CSCLbot); the page shows how many are left.
 - Without the library, a follow-up works because the whole conversation is sent to the model each time.
-- With library search on, a follow-up is first rewritten into a standalone question by the local model (`core.standalone_question`, using the last 3 question/answer pairs), so "How do they differ from individual cognition?" is searched as "How does group cognition differ from individual cognition?". The rewritten question is shown as "Searched for: ..." and saved with the answer. This adds about 5-7 seconds per library follow-up.
+- With library, web or paper search on, a follow-up is first rewritten into a standalone question by the local model (`core.standalone_question`, using the last 3 question/answer pairs), so "How do they differ from individual cognition?" is searched as "How does group cognition differ from individual cognition?". The rewritten question is shown as "Searched for: ..." and saved with the answer. This adds about 5-7 seconds to a follow-up.
+
+## Web search and Find papers
+
+Two independent checkboxes (use none, one or both, with or without the library):
+
+- **Search the web** gives MYbot titles, links and snippets from the open web, to answer from. It uses a local SearXNG metasearch server (`src/web_search.py`).
+- **Find papers** lists scholarly works with an in-text citation, an APA-style reference and a link, often best as a follow-up question after a web or library answer. It searches, in parallel (about 5 seconds, `src/paper_search.py`): OpenAlex and ERIC directly (no account), plus Semantic Scholar, Crossref and arXiv through SearXNG, plus `site:jstor.org` and `site:arxiv.org` web searches. Results are merged, de-duplicated and interleaved (at most 14). If some sources fail, you get a notice and the rest are used.
+- Only titles, citation data and abstracts or snippets are retrieved, not the papers. MYbot is told to cite only what the results show and never to invent links. Links in answers and in the saved `sources` are clickable.
+- Not searched directly: Google Scholar (blocks automated queries) and arXiv's own API (rate-limits strictly; arXiv is reached through SearXNG instead). JSTOR has no free search API, so only titles and snippets from a `site:jstor.org` search are available, and most JSTOR full texts need access.
+- Both options send your (rewritten) question to outside services; everything else in MYbot stays on this computer.
+- Web results that are also in the paper list (same arXiv or JSTOR page) are dropped from the web list, and garbled titles (JSTOR) are replaced by the start of the snippet.
+
+**Relevance filter.** The local model reads each web and paper result (title and abstract or snippet) with your question and the last three question/answer pairs, and scores it 0-3: 3 directly addresses the question, 2 is related but narrower or from a different angle, 1 shares keywords only, 0 is unrelated. The selector sets what is kept: **Strict** (default) keeps only 3, **Balanced** keeps 2 and 3, **Off** keeps everything. Only kept results go into the prompt and the Sources list, and if none are kept MYbot is told so. The filter takes about 10-20 seconds (one model call for all results) and the library is not filtered. If the model call fails you get a notice and all results are used. Every result stays in its slot in the history with its score and, for dropped ones, a short reason, and the page lists them under "Filtered out", so you can check what the filter did. The levels are set in `core.RELEVANCE_LEVELS`.
+
+**SearXNG setup** (once; no Docker): `git clone --depth 1 https://github.com/searxng/searxng ~/AI/searxng`, then in that folder `python3 -m venv .venv`, `.venv/bin/pip install -U pip setuptools wheel pyyaml msgspec typing_extensions`, `.venv/bin/pip install -r requirements.txt`, `.venv/bin/pip install --use-pep517 --no-build-isolation -e .`. Its settings are in `~/AI/searxng/mybot-settings.yml` (JSON output on; Brave, Bing, Yahoo and Crossref on; Google Scholar off. DuckDuckGo and Google CSE are on by default but soon show a CAPTCHA or rate limit when you test heavily, which is why the others are added). Start it with `scripts/start_searxng.sh` (`status` and `stop` also work; log in `~/AI/searxng/searxng.log`); it listens on http://127.0.0.1:8888 (override with `SEARXNG_URL`). If it is not running, "Search the web" and the SearXNG sources of "Find papers" report that and the answer goes on without them. OpenAlex allows a small free daily allowance per network; for more, get a free key at openalex.org and `export OPENALEX_API_KEY=...` before starting the server.
 
 ## Memory (in `core.py`)
 
-- `build_system_prompt(session)` builds the system message sent with every request: the SYSTEM text from the `Modelfile` (Ollama drops the Modelfile SYSTEM when a request has its own system message, so it is re-sent), the self-model, the profile of the current user, and a condensed recall of the most recent earlier sessions, including shortened thinking (budget: 5 sessions / 6000 characters).
-- Self-model: `personality/self.json`. User profiles: `memory/profiles/<Name>.json`. Both are created with empty fields on first use; edit them by hand. They are git-ignored because the repository is public.
-- The sidebar lets you pick or add the person you are talking with (saved in each session as `user`) and switch memory off to compare behavior with and without it.
+- `build_context(session)` builds the system message sent with every request and returns it together with a list of what went into it (saved in the history's `memory` slot): the SYSTEM text from the `Modelfile` (Ollama drops the Modelfile SYSTEM when a request has its own system message, so it is re-sent), the self-model, the profile of the current user, and a condensed recall of the most recent earlier sessions, including shortened thinking (budget: 5 sessions / 6000 characters). Retrieved library, web and paper results are appended.
+- Self-model: `personality/self.json`. User profiles: `memory/profiles/<Name>.json`. Both are created with empty fields on first use; edit them by hand. A profile of 2,000-4,000 characters is comfortable; the context is 32k tokens. A file that is not valid JSON gives an error naming the file instead of breaking the page.
+- The sidebar lets you pick or add the person you are talking with (saved in each message's `options`) and switch memory off to compare behavior with and without it.
 - Not done yet: relevance-based recall (currently recency only).
 
 ## Library search (RAG over the e-library and ijCSCL articles)
 
-- Tick **Search the ijCSCL and e-library documents** in the sidebar to retrieve passages for your next message. They are added to the system prompt with their APA in-text citations, and the sources used are saved with the answer (`sources` in the history JSON) and shown under "Library sources".
+- Tick **Search the ijCSCL and e-library documents** in the sidebar to retrieve passages for your next message. They are added to the system prompt with their APA in-text citations, and the results are saved in the answer's `library` slot (with rank order, scores and the passages MYbot was given) and shown under "Library" and "Sources". The relevance filter does not apply to the library.
 - `src/library_search.py` is copied from the CSCLbot project (`~/AI/csclbot/src/search.py`): dense `e5-base-v2` + BM25 + a page-level keyword index, merged by reciprocal rank fusion. It covers 17,441 e-library chunks, 335 chapter summaries, 463 ijCSCL article summaries and 8,226 passages of open-access articles. Retrieval only; Inkling writes the answer.
 - The index (about 140 MB) is a copy of `~/AI/csclbot/data/index` and `references.json` in `data/library/`. It is git-ignored, so on a new machine copy it from CSCLbot again. The `e5-base-v2` model must be in the Hugging Face cache (`~/.cache/huggingface`); it is loaded offline.
 - Follow-up questions are rewritten before searching (see Follow-up questions).
 
 ## Look and feel
 
-- Colors are set in `.streamlit/config.toml` (light green). Streamlit cannot restructure the page; the FastAPI + HTML front end (`src/web/index.html`) can, and is the route for arbitrary HTML, instructions and widgets.
+- Light green on both front ends: the colors are CSS variables at the top of `src/web/index.html` and `.streamlit/config.toml` for Streamlit. Streamlit cannot restructure the page; the FastAPI + HTML front end can, and is the route for arbitrary HTML, instructions and widgets. The sidebar's options each carry a visible instruction; the response is the main text of an answer, and memory, library, web search, papers, thinking and sources are sections that open and close.
 
 ## End-of-day routine
 
 - Run `scripts/end_of_day.sh [-m "commit message"] [-n]` (`-n` = dry run). It cleans caches, lints and formats with ruff, runs pytest, warns if code changed without a README update, then commits and pushes. It stops at the first failure.
-- Chat history (`history/*.json`) is git-ignored because the repository is public.
+- To add a Co-authored-by line to the commit, set `COMMIT_TRAILER="Co-authored-by: Name <email>"` when running it.
+- Chat history (`history/*.json`), profiles, the self-model and the library index are git-ignored because the repository is public. SearXNG lives outside the repository, in `~/AI/searxng`.

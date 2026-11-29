@@ -42,6 +42,31 @@ with st.sidebar:
         help="Click here to search the ijCSCL articles and Gerry Stahl's e-library as part of "
         "your question. MYbot then answers from the passages found and cites them.",
     )
+    use_web = st.checkbox(
+        "Search the web",
+        value=False,
+        help="Gives MYbot titles, links and snippets from the open web (needs SearXNG: "
+        "scripts/start_searxng.sh). Your question is sent to outside search engines.",
+    )
+    use_papers = st.checkbox(
+        "Find papers",
+        value=False,
+        help="Lists scholarly works with citations and links: OpenAlex, ERIC, Semantic Scholar, "
+        "Crossref, arXiv, JSTOR. Often best as a follow-up. Your question is sent to those "
+        "services.",
+    )
+    relevance = st.selectbox(
+        "Relevance filter",
+        ["strict", "balanced", "off"],
+        format_func=lambda level: {
+            "strict": "Strict: only direct hits",
+            "balanced": "Balanced: also related",
+            "off": "Off: show everything",
+        }[level],
+        help="The model scores each web and paper result against your question and the chat so "
+        "far, and drops the rest (adds about 10 seconds). Dropped ones stay listed under "
+        "Filtered out.",
+    )
     st.divider()
     st.subheader("History")
     for item in core.list_sessions():
@@ -52,16 +77,89 @@ with st.sidebar:
             st.rerun()
 
 
+def render_memory(items: list[dict]) -> None:
+    names = {"identity": "Identity", "self-model": "Self-model", "profile": "Profile"}
+    for item in items:
+        if item["kind"] == "earlier_session":
+            what = f"Earlier chat: {item['title']} ({item['created']})"
+        else:
+            what = f"{names.get(item['kind'], item['kind'])}: {item['source']}"
+        st.markdown(f"- {what}, {item['chars']} characters")
+        if item.get("content"):
+            st.json(item["content"], expanded=False)
+
+
+def render_result(kind: str, n: int, r: dict) -> None:
+    relevance = r.get("relevance")
+    score = f" (relevance {relevance['score']})" if relevance else ""
+    if kind == "library":
+        shown = f" (score {r['score']})" if "score" in r else ""
+        st.markdown(f"{n}. **{r.get('cite', '')}** {r.get('title', '')}{shown}")
+        st.caption(r.get("reference", ""))
+        for passage in r.get("passages", []):
+            st.markdown(f"> {passage['text']}")
+    elif kind == "web":
+        st.markdown(f"{n}. [{r['title']}]({r['url']}){score}")
+        st.caption(r.get("snippet", ""))
+    else:
+        st.markdown(f"{n}. {r['reference']}{score}")
+        cited = f", cited by {r['cited_by']}" if r.get("cited_by") else ""
+        st.caption(f"{r['source']}{cited} – {r.get('abstract', '')}")
+
+
+def render_results(kind: str, results: list[dict]) -> None:
+    """Results in rank order; with the relevance filter on, dropped ones are listed apart."""
+    judged = any("relevance" in r for r in results)
+    used = [r for r in results if r.get("relevance", {}).get("kept", True)]
+    dropped = [r for r in results if not r.get("relevance", {}).get("kept", True)]
+    if not used:
+        st.caption("No relevant results." if judged else "No results.")
+    for n, r in enumerate(used, 1):
+        render_result(kind, n, r)
+    if dropped:
+        with st.expander(f"Filtered out ({len(dropped)})"):
+            for n, r in enumerate(dropped, 1):
+                render_result(kind, n, r)
+                st.caption(r["relevance"].get("reason", ""))
+
+
 def render(message: dict) -> None:
+    """A user message, or an assistant record: the response is always shown, each slot opens."""
     with st.chat_message(message["role"]):
+        if message["role"] == "user":
+            st.markdown(message["content"])
+            return
+        options = message.get("options", {})
+        if options:
+            chosen = [k for k in ("memory", "library", "web", "papers") if options.get(k)]
+            if options.get("filter") not in (None, "off") and (options["web"] or options["papers"]):
+                chosen.append(f"filter: {options['filter']}")
+            st.caption(f"Options: {', '.join(chosen) or 'none'} · talking with {options['user']}")
         if message.get("searched_for"):
             st.caption(f"Searched for: {message['searched_for']}")
+        for notice in message.get("notices", []):
+            st.warning(notice)
+        if message.get("memory"):
+            count = len(message["memory"])
+            with st.expander(f"Memory ({count} document{'s' * (count != 1)})"):
+                render_memory(message["memory"])
+        for key, label in (("library", "Library"), ("web", "Web search"), ("papers", "Papers")):
+            if key in message or options.get(key):
+                results = message.get(key, [])
+                kept = [r for r in results if r.get("relevance", {}).get("kept", True)]
+                count = (
+                    f"{len(kept)} of {len(results)} kept"
+                    if any("relevance" in r for r in results)
+                    else str(len(results))
+                )
+                with st.expander(f"{label} ({count})"):
+                    render_results(key, results)
         if message.get("thinking"):
             with st.expander("Thinking"):
                 st.markdown(message["thinking"])
-        st.markdown(message["content"])
+        st.markdown(core.message_text(message))
         if message.get("sources"):
-            with st.expander("Library sources"):
+            with st.expander(f"Sources ({len(message['sources'])})"):
                 st.markdown("\n".join(f"- {source}" for source in message["sources"]))
 
 
@@ -78,17 +176,27 @@ elif prompt := st.chat_input(
     with st.chat_message("user"):
         st.markdown(prompt)
     with st.chat_message("assistant"):
+        status = st.empty()
         think_slot = st.expander("Thinking", expanded=True).empty()
         answer_slot = st.empty()
         thinking, answer = "", ""
         try:
-            with st.spinner("Searching the library..." if use_library else "Thinking..."):
-                turn = core.chat_turn(session, prompt, use_memory, use_library)
+            with st.spinner(
+                "Searching..." if use_library or use_web or use_papers else "Thinking..."
+            ):
+                turn = core.chat_turn(
+                    session, prompt, use_memory, use_library, use_web, use_papers, relevance
+                )
                 kind, text = next(turn, ("", ""))
-            if kind == "searched":
-                st.caption(f"Searched for: {text}")
             for kind, text in [(kind, text), *turn]:
-                if kind == "thinking":
+                if kind == "status":
+                    status.caption(text)
+                elif kind == "searched":
+                    st.caption(f"Searched for: {text}")
+                elif kind == "notice":
+                    st.warning(text)
+                elif kind == "thinking":
+                    status.empty()
                     thinking += text
                     think_slot.markdown(thinking)
                 elif kind == "content":
