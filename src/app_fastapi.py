@@ -33,6 +33,8 @@ class ChatRequest(BaseModel):
     use_web: bool = False
     use_papers: bool = False
     relevance: Literal["off", "balanced", "strict"] = "strict"
+    use_recall: bool = False
+    recall_relevance: Literal["off", "balanced", "strict"] = "balanced"
 
 
 class UserRequest(BaseModel):
@@ -70,6 +72,8 @@ def stream_chat(request: ChatRequest) -> Iterator[bytes]:
             request.use_web,
             request.use_papers,
             request.relevance,
+            use_recall=request.use_recall,
+            recall_relevance=request.recall_relevance,
         ):
             yield event(kind, text=text)
         last = session["messages"][-1]

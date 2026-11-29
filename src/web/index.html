@@ -80,9 +80,20 @@
 
   <div class="options">
     <h2>Options for your next message</h2>
-    <label><input type="checkbox" id="memory" checked>Use memory</label>
+    <label><input type="checkbox" id="memory" checked>Use context</label>
     <div class="muted hint">Adds MYbot's self-model, your profile and earlier chats.</div>
-    <label><input type="checkbox" id="library">Search the library</label>
+    <label><input type="checkbox" id="recall">Recall relevant past chats</label>
+    <div class="muted hint">Finds earlier chats about your question and adds the relevant ones to MYbot's context.
+      Only chats you rated above 3 (the "rating" in the chat's history file, 1-9, default 5) are considered.</div>
+    <label for="recallrel" style="margin-top:6px">Chat recall level</label>
+    <select id="recallrel">
+      <option value="balanced">Balanced: also related chats</option>
+      <option value="strict">Strict: only direct hits</option>
+      <option value="off">Off: keep the closest chats</option>
+    </select>
+    <div class="muted hint" style="margin-left:0;margin-top:4px">Set apart from the relevance filter below, which
+      applies to web and paper results. While you have few chats, "Off" adds the 10 closest ones.</div>
+    <label><input type="checkbox" id="library">Search RAG</label>
     <div class="muted hint" id="libhint">Click here to search the ijCSCL and e-library documents as part of your
       question. MYbot cites what it finds.</div>
     <label><input type="checkbox" id="web">Search the web</label>
@@ -160,7 +171,7 @@ function bubble(role) {
   $("messages").appendChild(div);
   return div;
 }
-// An assistant message is a record with one slot per kind of content (see core.MESSAGE_KEYS). The response is
+// A MYbot message is a record with one slot per kind of content (see core.MESSAGE_KEYS). The response is
 // always shown; every other slot is a section that opens and closes.
 function section(title, body, open = false) {
   return `<details class="slot"${open ? " open" : ""}><summary>${title}</summary>${body}</details>`;
@@ -168,15 +179,15 @@ function section(title, body, open = false) {
 function sourcesHtml(sources) {
   return section(`Sources (${sources.length})`, `<ul>${sources.map((s) => `<li>${linkify(esc(s))}</li>`).join("")}</ul>`);
 }
-function memoryHtml(items) {
-  const names = { identity: "Identity", "self-model": "Self-model", profile: "Profile", earlier_session: "Earlier chat" };
+function contextHtml(items) {
+  const names = { identity: "Identity", "self-model": "Self-model", profile: "Profile", earlier_session: "Earlier chat", relevant_chat: "Relevant chat" };
   return "<ul>" + items.map((i) => {
-    const what = i.kind === "earlier_session" ? `${esc(i.title)} (${esc(i.created)})` : esc(i.source);
+    const what = i.kind === "earlier_session" || i.kind === "relevant_chat" ? `${esc(i.title)} (${esc(i.created)})` : esc(i.source);
     const label = `${names[i.kind] || esc(i.kind)}: ${what}, ${i.chars} characters`;
     return "<li>" + (i.content ? `<details><summary>${label}</summary><pre>${esc(JSON.stringify(i.content, null, 2))}</pre></details>` : label) + "</li>";
   }).join("") + "</ul>";
 }
-function libraryHtml(results) {
+function ragHtml(results) {
   if (!results.length) return '<div class="muted">No results.</div>';
   return "<ol>" + results.map((r) => `<li><strong>${esc(r.cite || "")}</strong> ${esc(r.title || "")}`
     + (r.score != null ? ` <span class="muted">(score ${r.score})</span>` : "")
@@ -197,6 +208,9 @@ function resultList(results, item) {
     `<li>${item(r)}${score(r)}<br><span class="muted">${esc(r.relevance.reason || "")}</span></li>`).join("") + "</ol></details>";
   return h;
 }
+function chatsHtml(results) {
+  return resultList(results, (r) => `<strong>${esc(r.title)}</strong> <span class="muted">(${esc(r.created.slice(0, 10))}, rating ${r.rating}, similarity ${r.similarity})</span>`);
+}
 function webHtml(results) {
   return resultList(results, (r) => `${linkify(esc(r.title + " - " + r.url))}<br><span class="muted">${esc(r.snippet || "")}</span>`);
 }
@@ -212,26 +226,28 @@ function slotsHtml(m) {
   const o = m.options || {};
   let h = "";
   if (m.options) {
-    const on = ["memory", "library", "web", "papers"].filter((k) => o[k]);
+    const on = ["context", "recall", "RAG", "web", "papers"].filter((k) => o[k]);
+    if (o.recall && o.recall_filter) on[on.indexOf("recall")] = "recall: " + o.recall_filter;
     if (o.filter && o.filter !== "off" && (o.web || o.papers)) on.push("filter: " + o.filter);
     h += `<div class="searched">Options: ${on.length ? on.join(", ") : "none"}${o.user ? " &middot; talking with " + esc(o.user) : ""}</div>`;
   }
   if (m.searched_for) h += `<div class="searched">Searched for: ${esc(m.searched_for)}</div>`;
   for (const n of m.notices || []) h += `<div class="error">${esc(n)}</div>`;
-  if (m.memory) h += section(`Memory (${m.memory.length} document${m.memory.length === 1 ? "" : "s"})`, memoryHtml(m.memory));
-  if (m.library || o.library) h += section(`Library (${(m.library || []).length})`, libraryHtml(m.library || []));
+  if (m.context) h += section(`Context (${m.context.length} document${m.context.length === 1 ? "" : "s"})`, contextHtml(m.context));
+  if (m.recalled_chats || o.recall) h += section(`Recalled chats (${counts(m.recalled_chats || [])})`, chatsHtml(m.recalled_chats || []));
+  if (m.RAG || o.RAG) h += section(`RAG (${(m.RAG || []).length})`, ragHtml(m.RAG || []));
   if (m.web || o.web) h += section(`Web search (${counts(m.web || [])})`, webHtml(m.web || []));
   if (m.papers || o.papers) h += section(`Papers (${counts(m.papers || [])})`, papersHtml(m.papers || []));
   return h;
 }
-function assistantHtml(m) {
+function botHtml(m) {
   return slotsHtml(m) + (m.thinking ? section("Thinking", markdown(m.thinking)) : "")
-    + `<div class="response">${markdown(m.response ?? m.content ?? "")}</div>`
+    + `<div class="response">${markdown(m.response ?? "")}</div>`
     + (m.sources && m.sources.length ? sourcesHtml(m.sources) : "");
 }
 function renderMessage(m) {
-  const div = bubble(m.role);
-  if (m.role === "user") div.textContent = m.content; else div.innerHTML = assistantHtml(m);
+  const div = bubble(m.role === "user" ? "user" : "assistant");
+  if (m.role === "user") div.textContent = m.query; else div.innerHTML = botHtml(m);
 }
 function scrollDown() { $("messages").scrollTop = $("messages").scrollHeight; }
 function setLeft(left) {
@@ -245,7 +261,7 @@ async function loadState() {
   $("model").textContent = "Local model: " + s.model;
   maxQuestions = s.max_questions;
   fillUsers(s.users, s.default_user);
-  if (!s.library_available) { $("library").disabled = true; $("libhint").textContent = "The library index is not installed (data/library)."; }
+  if (!s.library_available) { $("library").disabled = true; $("libhint").textContent = "The RAG index is not installed (data/library)."; }
   fillHistory(s.sessions);
   setLeft(maxQuestions);
 }
@@ -286,7 +302,7 @@ async function send() {
   reply.innerHTML = '<div class="slots"></div><details class="slot hidden" open><summary>Thinking</summary><div class="think"></div></details><div class="response"></div>';
   const slotsBox = reply.querySelector(".slots"), details = reply.querySelector("details"),
         thinkBox = reply.querySelector(".think"), answer = reply.querySelector(".response");
-  const anySearch = $("library").checked || $("web").checked || $("papers").checked;
+  const anySearch = $("recall").checked || $("library").checked || $("web").checked || $("papers").checked;
   answer.innerHTML = `<span class="muted">${anySearch ? "Searching..." : "Thinking..."}</span>`;
   let searchedText = "";
   const notices = [];
@@ -295,7 +311,7 @@ async function send() {
     const response = await fetch("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: text, session_id: sessionId, user: $("user").value,
-                             use_memory: $("memory").checked, use_library: $("library").checked, use_web: $("web").checked, use_papers: $("papers").checked, relevance: $("relevance").value }),
+                             use_memory: $("memory").checked, use_library: $("library").checked, use_web: $("web").checked, use_papers: $("papers").checked, use_recall: $("recall").checked, recall_relevance: $("recallrel").value, relevance: $("relevance").value }),
     });
     const reader = response.body.getReader(), decoder = new TextDecoder();
     let buffer = "";
@@ -315,7 +331,7 @@ async function send() {
         else if (e.type === "content") { content += e.text; answer.innerHTML = markdown(content); }
         else if (e.type === "done") {
           $("title").textContent = e.title; left = e.left;
-          reply.innerHTML = assistantHtml(e.message);  // show exactly what was saved
+          reply.innerHTML = botHtml(e.message);  // show exactly what was saved
         }
         else if (e.type === "error") { answer.innerHTML = `<span class="error">Could not get a reply: ${esc(e.message)}</span>`; }
         scrollDown();

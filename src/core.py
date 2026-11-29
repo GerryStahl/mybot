@@ -7,7 +7,9 @@ each of these (see MESSAGE_KEYS). Any front end (Streamlit, FastAPI, CLI) should
 functions here.
 """
 
+import hashlib
 import json
+import math
 import re
 import time
 import uuid
@@ -25,6 +27,10 @@ MEMORY_DIR = ROOT / "memory"
 PERSONALITY_DIR = ROOT / "personality"
 MODELFILE = ROOT / "Modelfile"
 DEFAULT_USER = "Gerry"
+DEFAULT_RATING = (
+    5  # the user's own rating of a chat, 1-9; only chats rated above MIN_RATING are recalled
+)
+MIN_RATING = 3
 
 
 def stream_reply(messages: list[dict], model: str = MODEL) -> Iterator[tuple[str, str]]:
@@ -47,32 +53,37 @@ def new_session(user: str = DEFAULT_USER) -> dict:
         "user": user,
         "created": now.isoformat(timespec="seconds"),
         "title": "New chat",
+        "rating": DEFAULT_RATING,
         "messages": [],  # see add_message for the layout of user and assistant messages
     }
 
 
 # Keys of an assistant message, in the order they are saved. Each slot holds what one option or
 # stage contributed, so searches and context can be compared and evaluated afterwards:
-#   options       the choices made for this question (memory/library/web/papers, person, model)
+#   options       the choices made for this question (context/RAG/web/papers, person, model)
 #   searched_for  the standalone question searched for, if it differs from the question
-#   memory        documents included in the context (identity, self-model, profile, past chats)
+#   context       documents included in the prompt (identity, self-model, profile, past chats)
 #   context_chars size of the system prompt
-#   library, web, papers   what each search returned, in rank order; with the relevance filter on,
+#   recalled_chats  earlier chats considered relevant to the question (title, rating, similarity and
+#                 the relevance judgment); the kept ones are listed in "context" too
+#   RAG, web, papers       what each search returned, in rank order; with the relevance filter on,
 #                 web and paper results carry {relevance: {score, kept, reason?}} and only the
 #                 kept ones went into the prompt and "sources"
 #   filter        how the relevance filter ran (model, threshold, results judged and kept, seconds)
 #   notices       searches that failed in whole or in part
 #   thinking, response     the model's reasoning and its answer
-#   sources       the references shown to the user (library, web and paper results combined)
+#   sources       the references shown to the user (RAG, web and paper results combined)
+# A user message is {role: "user", time, query}; MYbot's messages have role "MYbot".
 MESSAGE_KEYS = (
     "role",
     "time",
-    "content",
+    "query",
     "options",
     "searched_for",
-    "memory",
+    "context",
     "context_chars",
-    "library",
+    "recalled_chats",
+    "RAG",
     "web",
     "papers",
     "filter",
@@ -88,9 +99,28 @@ def _ordered(message: dict) -> dict:
     return {**known, **{k: v for k, v in message.items() if k not in known}}
 
 
+BOT = "MYbot"  # the role of the model in saved chats; Ollama calls it "assistant"
+RENAMED_SLOTS = {"memory": "context", "library": "RAG"}  # names used in chats saved earlier
+
+
 def message_text(message: dict) -> str:
-    """What was said: a user's question or an assistant's response (older chats use "content")."""
-    return message.get("response", message.get("content", ""))
+    """What was said: a user's query or MYbot's response (older chats use "content")."""
+    return message.get("query", message.get("response", message.get("content", "")))
+
+
+def upgrade_message(m: dict) -> dict:
+    """A message saved in an older layout, in the current one (role, query, response, slots)."""
+    m = dict(m)
+    if m["role"] == "assistant":
+        m["role"] = BOT
+    if "content" in m:
+        m["query" if m["role"] == "user" else "response"] = m.pop("content")
+    for old, new in RENAMED_SLOTS.items():
+        if old in m:
+            m[new] = m.pop(old)
+    if isinstance(m.get("options"), dict):
+        m["options"] = {RENAMED_SLOTS.get(k, k): v for k, v in m["options"].items()}
+    return _ordered(m)
 
 
 def add_message(
@@ -102,17 +132,25 @@ def add_message(
     searched_for: str = "",
     **slots: Any,
 ) -> None:
-    """Append a message. A user message is {role, time, content}; an assistant message keeps its
+    """Append a message. A user message is {role, time, query}; a MYbot message keeps its
     answer under "response" and any non-empty `slots` (see MESSAGE_KEYS) beside it."""
-    message = {"role": role, "time": datetime.now().isoformat(timespec="seconds")}
+    message = {
+        "role": BOT if role == "assistant" else role,
+        "time": datetime.now().isoformat(timespec="seconds"),
+    }
     if role == "user":
-        message["content"] = content
+        message["query"] = content
     else:
         unknown = set(slots) - set(MESSAGE_KEYS)
         if unknown:
             raise TypeError(f"Unknown message slots: {sorted(unknown)}")
         extra = {"searched_for": searched_for, "thinking": thinking, "sources": sources, **slots}
-        searches = ("library", "web", "papers")  # an empty list means: searched, found nothing
+        searches = (
+            "recalled_chats",
+            "RAG",
+            "web",
+            "papers",
+        )  # an empty list means: searched, found nothing
         message.update(
             {
                 k: v
@@ -128,24 +166,61 @@ def add_message(
 
 def model_messages(session: dict, system: str = "") -> list[dict]:
     """Role/content dicts for Ollama, with an optional leading system message."""
-    messages = [{"role": m["role"], "content": message_text(m)} for m in session["messages"]]
+    messages = [
+        {"role": "assistant" if m["role"] == BOT else m["role"], "content": message_text(m)}
+        for m in session["messages"]
+    ]
     return [{"role": "system", "content": system}, *messages] if system else messages
+
+
+# In the history file, thinking and response are lists of lines ending in a blank line, so an editor
+# can fold them like the other slots; in memory (and in the front ends) they are plain strings.
+LINE_SLOTS = ("thinking", "response")
+
+
+def to_lines(text: str) -> list[str]:
+    return [*text.split("\n"), ""]
+
+
+def from_lines(lines: list[str] | str) -> str:
+    return "\n".join(lines[:-1]) if isinstance(lines, list) else lines
 
 
 def save_session(session: dict, history_dir: Path = HISTORY_DIR) -> Path:
     history_dir.mkdir(parents=True, exist_ok=True)
     path = history_dir / f"{session['id']}.json"
-    path.write_text(json.dumps(session, indent=2, ensure_ascii=False), encoding="utf-8")
+    messages = [
+        {k: to_lines(v) if k in LINE_SLOTS and isinstance(v, str) else v for k, v in m.items()}
+        for m in session["messages"]
+    ]
+    path.write_text(
+        json.dumps({**session, "messages": messages}, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
     return path
 
 
 def load_session(session_id: str, history_dir: Path = HISTORY_DIR) -> dict:
     session = json.loads((history_dir / f"{session_id}.json").read_text(encoding="utf-8"))
     for i, m in enumerate(session["messages"]):
-        if m["role"] == "assistant" and "content" in m:  # older chats: the answer was "content"
-            fixed = {k: v for k, v in m.items() if k != "content"} | {"response": m["content"]}
-            session["messages"][i] = _ordered(fixed)
+        m = {k: from_lines(v) if k in LINE_SLOTS else v for k, v in m.items()}
+        session["messages"][i] = upgrade_message(m)
+    if "rating" not in session:  # older chats: add the default rating after the title
+        with_rating = {}
+        for key, value in session.items():
+            with_rating[key] = value
+            if key == "title":
+                with_rating["rating"] = DEFAULT_RATING
+        with_rating.setdefault("rating", DEFAULT_RATING)
+        session = with_rating
     return session
+
+
+def rating_of(session: dict) -> int:
+    """The user's rating of a chat (1-9); anything else in the file counts as the default."""
+    rating = session.get("rating")
+    ok = isinstance(rating, int) and not isinstance(rating, bool) and 1 <= rating <= 9
+    return rating if ok else DEFAULT_RATING
 
 
 def list_sessions(history_dir: Path = HISTORY_DIR) -> list[dict]:
@@ -154,7 +229,14 @@ def list_sessions(history_dir: Path = HISTORY_DIR) -> list[dict]:
     for path in history_dir.glob("*.json"):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            summaries.append({"id": data["id"], "title": data["title"], "created": data["created"]})
+            summaries.append(
+                {
+                    "id": data["id"],
+                    "title": data["title"],
+                    "created": data["created"],
+                    "rating": rating_of(data),
+                }
+            )
         except (json.JSONDecodeError, KeyError):
             continue
     return sorted(summaries, key=lambda s: s["created"], reverse=True)
@@ -221,6 +303,17 @@ def _format_fields(title: str, data: dict) -> str:
     return "\n".join(lines)
 
 
+def condensed_session(session: dict, max_thinking: int = 300) -> str:
+    """An earlier chat as text for the prompt: date and title, then each message with its thinking
+    shortened."""
+    lines = [f"[{session['created']}] {session['title']}"]
+    for m in session["messages"]:
+        if m.get("thinking"):
+            lines.append(f"  (thinking) {m['thinking'][:max_thinking].strip()}")
+        lines.append(f"  {m['role']}: {message_text(m)}")
+    return "\n".join(lines)
+
+
 def recalled_sessions(
     current_id: str,
     history_dir: Path = HISTORY_DIR,
@@ -238,13 +331,7 @@ def recalled_sessions(
             continue
         if len(recalled) >= max_sessions or used >= max_chars:
             break
-        session = load_session(item["id"], history_dir)
-        lines = [f"[{session['created']}] {session['title']}"]
-        for m in session["messages"]:
-            if m.get("thinking"):
-                lines.append(f"  (thinking) {m['thinking'][:max_thinking].strip()}")
-            lines.append(f"  {m['role']}: {message_text(m)}")
-        text = "\n".join(lines)
+        text = condensed_session(load_session(item["id"], history_dir), max_thinking)
         clipped = text[: max_chars - used]
         used += len(text) + 2  # the blank line between sessions
         recalled.append(
@@ -266,6 +353,85 @@ def recall_sessions(current_id: str, history_dir: Path = HISTORY_DIR, **limits: 
     return "\n\n".join(text for _, text in recalled_sessions(current_id, history_dir, **limits))
 
 
+# --- Recall of relevant earlier chats: embeddings rank them, the model judges the best ----------
+
+EMBED_MODEL = "nomic-embed-text"
+CHAT_INDEX = ROOT / "data" / "chat_index.json"  # cache of one embedding per chat (not history)
+RECALL_CANDIDATES = 10  # chats the model judges for each question
+RECENT_WITH_RECALL = 2  # recent chats kept in the context when relevant ones are recalled
+
+
+def chat_digest(session: dict, answer_chars: int = 200, limit: int = 3000) -> str:
+    """The title, every question and the start of every answer: what a chat is about."""
+    lines = [session["title"]]
+    for m in session["messages"]:
+        text = message_text(m)
+        lines.append(f"Q: {text}" if m["role"] == "user" else f"A: {text[:answer_chars]}")
+    return "\n".join(lines)[:limit]
+
+
+def _embed(texts: list[str], prefix: str) -> list[list[float]]:
+    reply = ollama.embed(model=EMBED_MODEL, input=[prefix + t for t in texts])
+    return [list(v) for v in reply.embeddings]
+
+
+def _chat_vectors(digests: dict[str, str], index_path: Path) -> dict[str, list[float]]:
+    """One embedding per chat, kept in `index_path` and recomputed only when a digest changes."""
+    try:
+        cache = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        cache = {}
+    key = {i: hashlib.sha1(d.encode()).hexdigest() for i, d in digests.items()}
+    stale = [i for i in digests if cache.get(i, {}).get("hash") != key[i]]
+    if stale:
+        for i, vector in zip(stale, _embed([digests[i] for i in stale], "search_document: ")):
+            cache[i] = {"hash": key[i], "vector": vector}
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        index_path.write_text(json.dumps(cache), encoding="utf-8")
+    return {i: cache[i]["vector"] for i in digests}
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b)) / (math.hypot(*a) * math.hypot(*b) or 1)
+
+
+def find_relevant_chats(
+    question: str,
+    current_id: str,
+    history_dir: Path = HISTORY_DIR,
+    index_path: Path = CHAT_INDEX,
+    limit: int = RECALL_CANDIDATES,
+) -> tuple[list[dict], dict[str, str], int]:
+    """The earlier chats closest in meaning to `question`, best first, with their digests and the
+    number of chats that were eligible (so the caller can tell when more than `limit` exist).
+
+    Only chats rated above MIN_RATING are considered. Each result is {session_id, title, created,
+    rating, similarity}; the model judges them afterwards (see chat_turn).
+    """
+    chats = {
+        item["id"]: item
+        for item in list_sessions(history_dir)
+        if item["id"] != current_id and item["rating"] > MIN_RATING
+    }
+    if not chats:
+        return [], {}, 0
+    digests = {i: chat_digest(load_session(i, history_dir)) for i in chats}
+    vectors = _chat_vectors(digests, index_path)
+    query = _embed([question], "search_query: ")[0]
+    ranked = sorted(chats, key=lambda i: _cosine(query, vectors[i]), reverse=True)[:limit]
+    results = [
+        {
+            "session_id": i,
+            "title": chats[i]["title"],
+            "created": chats[i]["created"],
+            "rating": chats[i]["rating"],
+            "similarity": round(_cosine(query, vectors[i]), 3),
+        }
+        for i in ranked
+    ]
+    return results, {i: digests[i] for i in ranked}, len(chats)
+
+
 def _shown(path: Path) -> str:
     return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
 
@@ -278,13 +444,17 @@ def build_context(
     modelfile: Path = MODELFILE,
     retrieved: str = "",
     memory: bool = True,
+    relevant_chats: list[dict] | None = None,
+    max_chars: int = 12000,
+    recent_sessions: int = 5,
 ) -> tuple[str, list[dict]]:
     """The system prompt, and a list describing each document that went into it.
 
     Always the Modelfile identity; if `memory`, also the self-model, the profile of the current
     user and the most recent earlier sessions; then the retrieved sources, if any. Profiles and
     the self-model are saved in full because they change over time; earlier sessions are
-    identified by id (their text is in their own history file).
+    identified by id (their text is in their own history file). `relevant_chats` (results of
+    find_relevant_chats that were kept) are added after them, sharing `max_chars` of text equally.
     """
     identity = base_prompt(modelfile)
     sections = [identity]
@@ -312,13 +482,36 @@ def build_context(
                 "content": profile,
             },
         ]
-        recalled = recalled_sessions(session["id"], history_dir)
+        recalled = recalled_sessions(session["id"], history_dir, max_sessions=recent_sessions)
         if recalled:
             sections.append(
                 "Memory of earlier sessions (most recent first):\n"
                 + "\n\n".join(text for _, text in recalled)
             )
             items += [info for info, _ in recalled]
+    if relevant_chats:
+        included = {item.get("session_id") for item in items}
+        texts = []
+        share = max_chars // len(relevant_chats)
+        for chat in relevant_chats:
+            if chat["session_id"] in included:
+                continue
+            text = condensed_session(load_session(chat["session_id"], history_dir))
+            clipped = text[:share]
+            texts.append(f"{clipped}\n  (the user rated this chat {chat['rating']} of 9)")
+            items.append(
+                {
+                    "kind": "relevant_chat",
+                    "session_id": chat["session_id"],
+                    "title": chat["title"],
+                    "created": chat["created"],
+                    "chars": len(clipped),
+                }
+            )
+        if texts:
+            sections.append(
+                "Earlier chats relevant to the user's latest question:\n" + "\n\n".join(texts)
+            )
     if retrieved:
         sections.append(retrieved)
     return "\n\n".join(sections), items
@@ -625,16 +818,22 @@ def chat_turn(
     use_papers: bool = False,
     relevance: str = "strict",
     model: str = MODEL,
+    use_recall: bool = False,
+    recall_relevance: str = "balanced",
 ) -> Iterator[tuple[str, Any]]:
     """One question and answer, shared by all front ends; saves the session when finished.
 
     Yields ("status", text) while it works, ("searched", standalone_question) if anything is
     searched, ("notice", message) for a search or filter that failed in whole or in part (the
-    answer goes on without it), then ("context", {options, memory, library, web, papers, filter})
+    answer goes on without it), then ("context", {options, context, recalled_chats, RAG, web,
+    papers, filter})
     once everything that goes into the prompt is known, then ("thinking" | "content", fragment).
-    Unless `relevance` is "off", the model scores web and paper results (0-3) and only those
-    reaching the level's minimum are used: "strict" keeps direct hits (3), "balanced" 2 and up.
-    The saved assistant message holds each of these in its own slot (see MESSAGE_KEYS). If
+    With `use_recall`, earlier chats rated above MIN_RATING are ranked by embedding similarity and
+    the closest are judged like the search results, at their own level `recall_relevance`. Unless
+    a level is "off", the model scores web and paper results (`relevance`) and recalled chats
+    (`recall_relevance`) 0-3 and only those reaching the level's minimum are used: "strict" keeps
+    direct hits (3), "balanced" 2 and up.
+    The saved MYbot message holds each of these in its own slot (see MESSAGE_KEYS). If
     anything else fails the session is left as it was, and the error is raised. The conversation
     so far is always sent, so general follow-ups work without searching.
     """
@@ -643,26 +842,37 @@ def chat_turn(
             f"This chat has reached {MAX_QUESTIONS} questions. Please start a new chat."
         )
     options = {
-        "memory": use_memory,
-        "library": use_library,
+        "context": use_memory,
+        "RAG": use_library,
         "web": use_web,
         "papers": use_papers,
+        "recall": use_recall,
         "filter": relevance,
+        "recall_filter": recall_relevance,
         "user": session.get("user", DEFAULT_USER),
         "model": model,
     }
     retrieved, sources, notices, slots, searched = [], [], [], {}, ""
     web_results = paper_results = None  # None: not searched, or the search failed
-    if use_library or use_web or use_papers:
+    chat_results, chat_digests, eligible = None, {}, 0  # None: not recalled, or recalling failed
+    if use_library or use_web or use_papers or use_recall:
         searched = standalone_question(prompt, session, model)
         yield "searched", searched
         yield "status", "Searching..."
     shown = searched if searched != prompt else ""
+    if use_recall:
+        try:
+            chat_results, chat_digests, eligible = find_relevant_chats(
+                searched or prompt, session["id"]
+            )
+        except Exception as error:  # embedding model missing, Ollama not running, ...
+            notices.append(f"Recalling earlier chats failed ({error}); answering without it.")
+            yield "notice", notices[-1]
     if use_library:
         results = search_library(searched)
         retrieved.append(format_library_context(results, shown))
         sources += library_sources(results)
-        slots["library"] = library_slot(results)
+        slots["RAG"] = library_slot(results)
     if use_web:
         try:
             web_results = search_web(searched)
@@ -682,36 +892,62 @@ def chat_turn(
             yield "notice", notices[-1]
     if web_results and paper_results:
         web_results = without_duplicates(web_results, paper_results)
-    minimum = RELEVANCE_LEVELS[relevance]
-    if minimum is not None and (web_results or paper_results):
-        items = {
-            f"W{n}": f"{r['title']} - {r['url']}\n    {r['snippet'][:250]}"
-            for n, r in enumerate(web_results or [], 1)
-        }
-        items |= {
-            f"P{n}": f"{r['reference']}\n    {r['abstract'][:250]}"
-            for n, r in enumerate(paper_results or [], 1)
-        }
+    minimum = RELEVANCE_LEVELS[relevance] if (web_results or paper_results) else None
+    chat_minimum = RELEVANCE_LEVELS[recall_relevance] if chat_results else None
+    if minimum is not None or chat_minimum is not None:
+        items = {}
+        if chat_minimum is not None:
+            items |= {
+                f"C{n}": chat_digests[r["session_id"]][:800] for n, r in enumerate(chat_results, 1)
+            }
+        if minimum is not None:
+            items |= {
+                f"W{n}": f"{r['title']} - {r['url']}\n    {r['snippet'][:250]}"
+                for n, r in enumerate(web_results or [], 1)
+            }
+            items |= {
+                f"P{n}": f"{r['reference']}\n    {r['abstract'][:250]}"
+                for n, r in enumerate(paper_results or [], 1)
+            }
         yield "status", f"Judging the relevance of {len(items)} results..."
         started = time.monotonic()
         try:
-            judgments = judge_relevance(searched, session, items, model, minimum)
-            apply_relevance(web_results or [], "W", judgments, minimum)
-            apply_relevance(paper_results or [], "P", judgments, minimum)
+            judgments = judge_relevance(
+                searched, session, items, model, max(minimum or 0, chat_minimum or 0)
+            )
+            judged = []
+            if chat_minimum is not None:
+                apply_relevance(chat_results, "C", judgments, chat_minimum)
+                judged += chat_results
+            if minimum is not None:
+                apply_relevance(web_results or [], "W", judgments, minimum)
+                apply_relevance(paper_results or [], "P", judgments, minimum)
+                judged += (web_results or []) + (paper_results or [])
             slots["filter"] = {
                 "model": model,
-                "level": relevance,
-                "min_score": minimum,
-                "judged": len(judgments),
-                "kept": sum(
-                    r.get("relevance", {}).get("kept", False)
-                    for r in (web_results or []) + (paper_results or [])
+                **({"level": relevance, "min_score": minimum} if minimum is not None else {}),
+                **(
+                    {"recall_level": recall_relevance, "recall_min_score": chat_minimum}
+                    if chat_minimum is not None
+                    else {}
                 ),
+                "judged": len(judgments),
+                "kept": sum(r.get("relevance", {}).get("kept", False) for r in judged),
                 "seconds": round(time.monotonic() - started, 1),
             }
         except Exception as error:  # bad JSON, model error: show everything rather than nothing
             notices.append(f"Relevance filter failed ({error}); showing all results.")
             yield "notice", notices[-1]
+    if (
+        chat_results
+        and eligible > len(chat_results)
+        and kept(chat_results)[-1:] == chat_results[-1:]
+    ):
+        notices.append(
+            f"The last of the {len(chat_results)} chats considered was also kept, so more of "
+            f"your {eligible} rated chats may be relevant."
+        )
+        yield "notice", notices[-1]
     if web_results is not None:
         used = kept(web_results)
         retrieved.append(format_web_context(used, shown, len(web_results) - len(used)))
@@ -722,10 +958,16 @@ def chat_turn(
         retrieved.append(format_papers_context(used, shown, len(paper_results) - len(used)))
         sources += paper_sources(used)
         slots["papers"] = paper_results
+    if chat_results is not None:
+        slots["recalled_chats"] = chat_results
     system, memory_items = build_context(
-        session, retrieved="\n\n".join(r for r in retrieved if r), memory=use_memory
+        session,
+        retrieved="\n\n".join(r for r in retrieved if r),
+        memory=use_memory,
+        relevant_chats=kept(chat_results or []),
+        recent_sessions=RECENT_WITH_RECALL if use_recall else 5,
     )
-    yield "context", {"options": options, "memory": memory_items, **slots}
+    yield "context", {"options": options, "context": memory_items, **slots}
     add_message(session, "user", prompt)
     thinking, answer = "", ""
     try:
@@ -740,13 +982,13 @@ def chat_turn(
         raise
     add_message(
         session,
-        "assistant",
+        BOT,
         answer,
         thinking,
         sources,
         shown,
         options=options,
-        memory=memory_items,
+        context=memory_items,
         context_chars=len(system),
         notices=notices,
         **slots,

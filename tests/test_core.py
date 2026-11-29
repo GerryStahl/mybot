@@ -252,22 +252,23 @@ def test_malformed_profile_json_gives_a_clear_error(tmp_path):
         assert "Ann.json" in str(error) and "not valid JSON" in str(error)
 
 
-def test_assistant_message_slots_are_ordered_and_empty_ones_dropped():
+def test_mybot_message_slots_are_ordered_and_empty_ones_dropped():
     session = core.new_session()
     core.add_message(session, "user", "q")
     core.add_message(
         session,
-        "assistant",
+        "MYbot",
         "the answer",
         thinking="hmm",
         sources=["s"],
         papers=[],  # searched, found nothing: kept
         web=None,
         notices=[],
-        options={"memory": True},
+        options={"context": True},
     )
     user, assistant = session["messages"]
-    assert list(user) == ["role", "time", "content"]
+    assert list(user) == ["role", "time", "query"]
+    assert assistant["role"] == "MYbot"
     assert list(assistant) == [
         "role",
         "time",
@@ -284,16 +285,37 @@ def test_assistant_message_slots_are_ordered_and_empty_ones_dropped():
         pass
 
 
-def test_older_chats_load_with_the_answer_under_response(tmp_path):
+def test_older_chats_load_with_current_names(tmp_path):
     old = core.new_session()
     old["messages"] = [
         {"role": "user", "content": "q", "time": "t"},
-        {"role": "assistant", "content": "a", "time": "t", "thinking": "hmm", "sources": ["s"]},
+        {
+            "role": "assistant",
+            "content": "a",
+            "time": "t",
+            "options": {"memory": True, "library": False},
+            "memory": [{"kind": "identity"}],
+            "library": [],
+            "thinking": "hmm",
+            "sources": ["s"],
+        },
     ]
     core.save_session(old, tmp_path)
     loaded = core.load_session(old["id"], tmp_path)
-    assert list(loaded["messages"][1]) == ["role", "time", "thinking", "response", "sources"]
-    assert core.message_text(loaded["messages"][1]) == "a"
+    user, bot = loaded["messages"]
+    assert user["query"] == "q" and "content" not in user
+    assert list(bot) == [
+        "role",
+        "time",
+        "options",
+        "context",
+        "RAG",
+        "thinking",
+        "response",
+        "sources",
+    ]
+    assert bot["role"] == "MYbot" and bot["options"] == {"context": True, "RAG": False}
+    assert core.message_text(bot) == "a"
     assert core.model_messages(loaded)[1] == {"role": "assistant", "content": "a"}
 
 
@@ -324,19 +346,21 @@ def test_chat_turn_saves_each_option_in_its_own_slot(monkeypatch):
     events = list(core.chat_turn(session, "what?", use_memory=True, use_library=True))
 
     context = next(text for kind, text in events if kind == "context")
-    assert context["options"]["library"] and context["memory"] == [{"kind": "identity"}]
+    assert context["options"]["RAG"] and context["context"] == [{"kind": "identity"}]
     saved = session["messages"][-1]
     assert saved["options"] == {
-        "memory": True,
-        "library": True,
+        "context": True,
+        "RAG": True,
         "web": False,
         "papers": False,
+        "recall": False,
         "filter": "strict",
+        "recall_filter": "balanced",
         "user": "Ann",
         "model": core.MODEL,
     }
-    assert saved["library"][0]["passages"] == [{"cite": "(Stahl, 2026, p. 1)", "text": "passage"}]
-    assert saved["memory"] == [{"kind": "identity"}] and saved["context_chars"] == len("SYSTEM")
+    assert saved["RAG"][0]["passages"] == [{"cite": "(Stahl, 2026, p. 1)", "text": "passage"}]
+    assert saved["context"] == [{"kind": "identity"}] and saved["context_chars"] == len("SYSTEM")
     assert saved["thinking"] == "hmm" and saved["response"] == "An answer."
     assert "web" not in saved and "papers" not in saved
 
@@ -502,3 +526,199 @@ def test_chat_turn_does_not_judge_or_list_a_web_result_twice(monkeypatch):
     list(core.chat_turn(session, "q?", use_memory=False, use_web=True, use_papers=True))
     assert judged == ["W1", "P1"]
     assert [r["title"] for r in session["messages"][-1]["web"]] == ["New"]
+
+
+def test_history_file_stores_thinking_and_response_as_foldable_line_lists(tmp_path):
+    session = core.new_session()
+    core.add_message(session, "user", "q")
+    text = "First line\n\nthird line after a blank\nends with newline\n"
+    core.add_message(session, "assistant", text, thinking="one\ntwo", sources=["s"])
+    path = core.save_session(session, tmp_path)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))["messages"][1]
+    assert saved["thinking"] == ["one", "two", ""]
+    assert saved["response"] == [*text.split("\n"), ""] and saved["sources"] == ["s"]
+    loaded = core.load_session(session["id"], tmp_path)["messages"][1]
+    assert loaded["response"] == text and loaded["thinking"] == "one\ntwo"
+    assert session["messages"][1]["response"] == text  # saving does not change the live session
+
+
+def test_history_files_with_plain_string_slots_still_load(tmp_path):
+    old = {
+        "id": "x",
+        "title": "t",
+        "created": "c",
+        "messages": [{"role": "assistant", "time": "t", "thinking": "hmm", "response": "a\nb"}],
+    }
+    (tmp_path / "x.json").write_text(json.dumps(old))
+    message = core.load_session("x", tmp_path)["messages"][0]
+    assert message["thinking"] == "hmm" and message["response"] == "a\nb"
+
+
+def test_chats_have_a_rating_that_defaults_to_5(tmp_path):
+    session = core.new_session()
+    assert list(session)[-2:] == ["rating", "messages"] and session["rating"] == 5
+    old = {"id": "o", "model": "m", "title": "t", "created": "c", "messages": []}
+    (tmp_path / "o.json").write_text(json.dumps(old))
+    loaded = core.load_session("o", tmp_path)
+    assert list(loaded) == ["id", "model", "title", "rating", "created", "messages"]
+    bad = {**old, "id": "b", "rating": 11}
+    (tmp_path / "b.json").write_text(json.dumps(bad))
+    assert {s["id"]: s["rating"] for s in core.list_sessions(tmp_path)} == {"o": 5, "b": 5}
+
+
+def _fake_embeddings(monkeypatch):
+    """Embed a text as a direction by the topic word it contains; return the texts embedded."""
+    embedded = []
+
+    def embed(texts, prefix):
+        embedded.extend(texts)
+        return [[float("cats" in t), float("dogs" in t), 0.1] for t in texts]
+
+    monkeypatch.setattr(core, "_embed", embed)
+    return embedded
+
+
+def test_find_relevant_chats_ranks_by_similarity_and_skips_low_rated_and_current(
+    tmp_path, monkeypatch
+):
+    embedded = _fake_embeddings(monkeypatch)
+    cats = _chat(tmp_path, "all about cats", "2026-01-01T10:00:00")
+    _chat(tmp_path, "all about dogs", "2026-01-02T10:00:00")
+    hated = _chat(tmp_path, "cats again", "2026-01-03T10:00:00")
+    current = _chat(tmp_path, "cats now", "2026-01-04T10:00:00")
+    for chat, rating in ((hated, 3), (cats, 9)):
+        core.save_session({**chat, "rating": rating}, tmp_path)
+    index = tmp_path / "index" / "chats.json"
+
+    results, digests, eligible = core.find_relevant_chats(
+        "cats?", current["id"], tmp_path, index, limit=2
+    )
+    assert eligible == 2
+    assert [r["title"] for r in results] == ["all about cats", "all about dogs"]
+    assert results[0]["rating"] == 9 and results[0]["similarity"] > results[1]["similarity"]
+    assert "all about cats" in digests[cats["id"]] and hated["id"] not in digests
+    assert sum("about" in t for t in embedded) == 2  # the two eligible chats, once each
+
+    embedded.clear()
+    core.find_relevant_chats("dogs?", current["id"], tmp_path, index)
+    assert embedded == ["dogs?"]  # the chat embeddings came from the cache
+
+
+def test_chat_turn_recalls_kept_chats_into_the_context(monkeypatch):
+    seen = _filter_setup(monkeypatch)
+    chats = [
+        {"session_id": "a", "title": "About X", "created": "2026-01-01T10:00:00", "rating": 7,
+         "similarity": 0.9},
+        {"session_id": "b", "title": "About Y", "created": "2026-01-02T10:00:00", "rating": 5,
+         "similarity": 0.5},
+    ]  # fmt: skip
+    monkeypatch.setattr(
+        core,
+        "find_relevant_chats",
+        lambda q, current: (chats, {"a": "X digest", "b": "Y digest"}, 9),
+    )
+    _fake_judge(monkeypatch, {"C1": 3, "C2": 1}, {"C2": "Different topic"})
+    included = {}
+
+    def fake_context(session, **kw):
+        included["chats"] = kw["relevant_chats"]
+        return "SYSTEM", []
+
+    monkeypatch.setattr(core, "build_context", fake_context)
+    session = core.new_session()
+    list(core.chat_turn(session, "q?", use_memory=False, use_recall=True))
+
+    assert [c["session_id"] for c in included["chats"]] == ["a"]
+    saved = session["messages"][-1]
+    assert saved["options"]["recall"] is True
+    assert [c["relevance"]["kept"] for c in saved["recalled_chats"]] == [True, False]
+    assert saved["filter"]["judged"] == 2 and saved["filter"]["kept"] == 1
+    assert seen["messages"]
+
+
+def test_failed_recall_is_reported_and_the_answer_goes_on(monkeypatch):
+    _filter_setup(monkeypatch)
+
+    def fail(question, current):
+        raise ConnectionError("no embedding model")
+
+    monkeypatch.setattr(core, "find_relevant_chats", fail)
+    session = core.new_session()
+    events = list(core.chat_turn(session, "q?", use_memory=False, use_recall=True))
+    assert any(k == "notice" and "Recalling earlier chats failed" in t for k, t in events)
+    assert "recalled_chats" not in session["messages"][-1]
+    assert session["messages"][-1]["response"] == "An answer."
+
+
+def test_build_context_adds_relevant_chats_without_repeating_recent_ones(tmp_path):
+    modelfile = tmp_path / "Modelfile"
+    modelfile.write_text('SYSTEM """You are MYbot."""\n')
+    history = tmp_path / "h"
+    recent = _chat(history, "recent topic", "2026-02-01T10:00:00")
+    other = _chat(history, "other topic", "2026-01-01T10:00:00")
+    chats = [
+        {"session_id": s["id"], "title": s["title"], "created": s["created"], "rating": 8}
+        for s in (recent, other)
+    ]
+    session = core.new_session()
+    prompt, items = core.build_context(
+        session, history, tmp_path, tmp_path, modelfile, memory=False, relevant_chats=chats
+    )
+    assert [i["kind"] for i in items] == ["identity", "relevant_chat", "relevant_chat"]
+    assert "Earlier chats relevant" in prompt and "rated this chat 8 of 9" in prompt
+    _, items = core.build_context(
+        session, history, tmp_path, tmp_path, modelfile, relevant_chats=chats
+    )
+    assert [i["kind"] for i in items].count("relevant_chat") == 0  # both are recent already
+
+
+def test_recall_level_is_separate_from_the_web_filter_and_warns_when_more_may_exist(
+    monkeypatch,
+):
+    _filter_setup(monkeypatch)
+    chats = [
+        {"session_id": c, "title": c, "created": "2026-01-01T10:00:00", "rating": 5,
+         "similarity": 0.5}
+        for c in "ab"
+    ]  # fmt: skip
+    monkeypatch.setattr(
+        core,
+        "find_relevant_chats",
+        lambda q, current: ([dict(c) for c in chats], {"a": "A", "b": "B"}, 30),
+    )
+    _fake_judge(monkeypatch, {"C1": 1, "C2": 1, "W1": 1, "P1": 3, "P2": 3})
+    included = {}
+
+    def fake_context(session, **kw):
+        included.update(kw)
+        return "SYSTEM", []
+
+    monkeypatch.setattr(core, "build_context", fake_context)
+    session = core.new_session()
+    events = list(
+        core.chat_turn(
+            session,
+            "q?",
+            use_memory=False,
+            use_web=True,
+            use_papers=True,
+            use_recall=True,
+            recall_relevance="balanced",
+        )
+    )
+    saved = session["messages"][-1]
+    assert [c["relevance"]["kept"] for c in saved["recalled_chats"]] == [False, False]
+    assert saved["web"][0]["relevance"]["kept"] is False  # strict for web, balanced for chats
+    assert saved["filter"]["level"] == "strict" and saved["filter"]["recall_level"] == "balanced"
+    assert saved["filter"]["recall_min_score"] == 2 and saved["filter"]["kept"] == 2
+    assert included["recent_sessions"] == core.RECENT_WITH_RECALL
+    assert not any("more of your" in t for k, t in events if k == "notice")
+
+    session = core.new_session()
+    events = list(
+        core.chat_turn(session, "q?", use_memory=False, use_recall=True, recall_relevance="off")
+    )
+    assert [c["session_id"] for c in included["relevant_chats"]] == ["a", "b"]  # all kept
+    assert "filter" not in session["messages"][-1]  # nothing to judge
+    assert any(k == "notice" and "30 rated chats" in t for k, t in events)

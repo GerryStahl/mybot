@@ -117,14 +117,14 @@ nomic-embed-text:latest	137M	274 MB	F16
 
 ## Status
 
-Working: a local chat with the `mybot` model (Inkling 2 Mini) in two front ends; memory (self-model, user profiles, recall of earlier chats); search of the e-library and ijCSCL articles (RAG); web search; paper search; a model-based relevance filter; follow-up questions; and a history that records, for every answer, the options chosen and what each option contributed.
+Working: a local chat with the `mybot` model (Inkling 2 Mini) in two front ends; memory (self-model, user profiles, recall of recent chats and of relevant rated chats); search of the e-library and ijCSCL articles (RAG); web search; paper search; a model-based relevance filter; follow-up questions; and a history that records, for every answer, the options chosen and what each option contributed.
 
-Not done yet: fine-tuning or post-training on your essays and the journal articles; relevance-based (not just recent) recall of earlier chats; filtering of library results; analysis tools for the saved reasoning.
+Not done yet: fine-tuning or post-training on your essays and the journal articles; filtering of RAG results; analysis tools for the saved reasoning.
 
 ## Running MYbot
 
 - Setup (once): `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then `ollama create mybot -f Modelfile` (Ollama must be running).
-- Library search needs the index in `data/library/` (see Library search). Web search and the SearXNG sources of Find papers need SearXNG (see Web search and Find papers); start it with `scripts/start_searxng.sh`.
+- RAG search needs the index in `data/library/` (see RAG search). Web search and the SearXNG sources of Find papers need SearXNG (see Web search and Find papers); start it with `scripts/start_searxng.sh`.
 - FastAPI + HTML front end: `.venv/bin/uvicorn app_fastapi:app --app-dir src --port 8000`, then open http://localhost:8000. The whole page (HTML, CSS, JavaScript) is the single file `src/web/index.html`, so colors, wording and options can be changed there.
 - Streamlit front end: `.venv/bin/streamlit run src/app_streamlit.py`, then open http://localhost:8501.
 - Both front ends only call `core.chat_turn`, so they behave the same and share the same history. Each chat, including the model's thinking, is saved as JSON in `history/`.
@@ -148,60 +148,67 @@ Not done yet: fine-tuning or post-training on your essays and the journal articl
 
 ## History format (one JSON file per chat in `history/`)
 
-A chat has `id`, `model`, `user`, `created`, `title` (the chat name) and `messages`. A user message is `{role, time, content}`. Each assistant message is a record of one turn with a slot for what every option and stage contributed, in this order (slots appear only when used):
+A chat has `id`, `model`, `user`, `created`, `title` (the chat name), `rating` (your own rating of the chat, 1-9, default 5; edit it by hand in the file) and `messages`. A user message is `{role: "user", time, query}`. Each MYbot message (`role: "MYbot"`) is a record of one turn with a slot for what every option and stage contributed, in this order (slots appear only when used):
 
 | Slot | Holds |
 |---|---|
-| `options` | the choices for this question: `memory`, `library`, `web`, `papers` (true/false), `filter` (off/balanced/strict), `user`, `model` |
+| `options` | the choices for this question: `context`, `recall`, `RAG`, `web`, `papers` (true/false), `filter` (off/balanced/strict), `recall_filter` (the same levels, for recalled chats), `user`, `model` |
 | `searched_for` | the standalone question that was searched, if it differs from the question asked |
-| `memory` | each document in the context: `identity` (Modelfile), `self-model` and `profile` (saved in full, since they change), `earlier_session` (id, title, date), each with its `chars` |
+| `context` | each document in the context: `identity` (Modelfile), `self-model` and `profile` (saved in full, since they change), `earlier_session` (id, title, date), each with its `chars` |
 | `context_chars` | size of the whole system prompt |
-| `library`, `web`, `papers` | what each search returned, in rank order, with the citation data and passages or snippets MYbot was given (library results also have `score`). An empty list means it searched and found nothing. With the relevance filter on, each web and paper result also has `relevance: {score, kept, reason?}` and only the kept ones were used. |
-| `filter` | how the relevance filter ran: `model`, `level` (strict/balanced), `min_score`, results `judged` and `kept`, `seconds` |
+| `recalled_chats` | with "Recall relevant past chats": the earlier chats considered (up to 10) (`title`, `created`, `rating`, embedding `similarity`) with the relevance judgment, as for web results; the kept ones are also listed in `context` as `relevant_chat` |
+| `RAG`, `web`, `papers` | what each search returned, in rank order, with the citation data and passages or snippets MYbot was given (RAG results also have `score`). An empty list means it searched and found nothing. With the relevance filter on, each web and paper result also has `relevance: {score, kept, reason?}` and only the kept ones were used. |
+| `filter` | how the relevance filter ran: `model`, `level` and `min_score` (web and papers), `recall_level` and `recall_min_score` (chats), results `judged` and `kept`, `seconds` |
 | `notices` | searches that failed in whole or in part |
 | `thinking`, `response` | the model's reasoning and its answer |
-| `sources` | the references shown to the user (library, web and paper results combined) |
+| `sources` | the references shown to the user (RAG, web and paper results combined) |
 
-Both front ends show `response` as the main text and every other slot as a section that opens and closes. Chats saved before this layout (answer under `content`, no slots) still load and are shown the same way; they are rewritten in the new layout only if you continue them. The layout is defined by `core.MESSAGE_KEYS`.
+In the file, `thinking` and `response` are lists of lines that end with a blank line (join the lines with newlines, dropping the last blank one, to get the text), so an editor can fold them like the other slots; `sources` and the search slots are lists or objects and fold already. In memory and in the front ends they are plain strings. `scripts/rewrite_history.py [--backup DIR]` rewrites every chat in `history/` in this format (safe to repeat; it also converts older chats).
+
+Both front ends show `response` as the main text and every other slot as a section that opens and closes. Chats saved before this layout (user text under `content`, role `assistant`, slots `memory` and `library`, or the answer under `content`) still load under the current names and are shown the same way; they are rewritten in the new layout only if you continue them. The layout is defined by `core.MESSAGE_KEYS`.
 
 ## Follow-up questions
 
 - A chat holds up to 8 questions (`core.MAX_QUESTIONS`, as in CSCLbot); the page shows how many are left.
-- Without the library, a follow-up works because the whole conversation is sent to the model each time.
-- With library, web or paper search on, a follow-up is first rewritten into a standalone question by the local model (`core.standalone_question`, using the last 3 question/answer pairs), so "How do they differ from individual cognition?" is searched as "How does group cognition differ from individual cognition?". The rewritten question is shown as "Searched for: ..." and saved with the answer. This adds about 5-7 seconds to a follow-up.
+- Without RAG, a follow-up works because the whole conversation is sent to the model each time.
+- With RAG, web, paper search or chat recall on, a follow-up is first rewritten into a standalone question by the local model (`core.standalone_question`, using the last 3 question/answer pairs), so "How do they differ from individual cognition?" is searched as "How does group cognition differ from individual cognition?". The rewritten question is shown as "Searched for: ..." and saved with the answer. This adds about 5-7 seconds to a follow-up.
 
 ## Web search and Find papers
 
-Two independent checkboxes (use none, one or both, with or without the library):
+Two independent checkboxes (use none, one or both, with or without RAG):
 
 - **Search the web** gives MYbot titles, links and snippets from the open web, to answer from. It uses a local SearXNG metasearch server (`src/web_search.py`).
-- **Find papers** lists scholarly works with an in-text citation, an APA-style reference and a link, often best as a follow-up question after a web or library answer. It searches, in parallel (about 5 seconds, `src/paper_search.py`): OpenAlex and ERIC directly (no account), plus Semantic Scholar, Crossref and arXiv through SearXNG, plus `site:jstor.org` and `site:arxiv.org` web searches. Results are merged, de-duplicated and interleaved (at most 14). If some sources fail, you get a notice and the rest are used.
+- **Find papers** lists scholarly works with an in-text citation, an APA-style reference and a link, often best as a follow-up question after a web or RAG answer. It searches, in parallel (about 5 seconds, `src/paper_search.py`): OpenAlex and ERIC directly (no account), plus Semantic Scholar, Crossref and arXiv through SearXNG, plus `site:jstor.org` and `site:arxiv.org` web searches. Results are merged, de-duplicated and interleaved (at most 14). If some sources fail, you get a notice and the rest are used.
 - Only titles, citation data and abstracts or snippets are retrieved, not the papers. MYbot is told to cite only what the results show and never to invent links. Links in answers and in the saved `sources` are clickable.
 - Not searched directly: Google Scholar (blocks automated queries) and arXiv's own API (rate-limits strictly; arXiv is reached through SearXNG instead). JSTOR has no free search API, so only titles and snippets from a `site:jstor.org` search are available, and most JSTOR full texts need access.
 - Both options send your (rewritten) question to outside services; everything else in MYbot stays on this computer.
 - Web results that are also in the paper list (same arXiv or JSTOR page) are dropped from the web list, and garbled titles (JSTOR) are replaced by the start of the snippet.
 
-**Relevance filter.** The local model reads each web and paper result (title and abstract or snippet) with your question and the last three question/answer pairs, and scores it 0-3: 3 directly addresses the question, 2 is related but narrower or from a different angle, 1 shares keywords only, 0 is unrelated. The selector sets what is kept: **Strict** (default) keeps only 3, **Balanced** keeps 2 and 3, **Off** keeps everything. Only kept results go into the prompt and the Sources list, and if none are kept MYbot is told so. The filter takes about 10-20 seconds (one model call for all results) and the library is not filtered. If the model call fails you get a notice and all results are used. Every result stays in its slot in the history with its score and, for dropped ones, a short reason, and the page lists them under "Filtered out", so you can check what the filter did. The levels are set in `core.RELEVANCE_LEVELS`.
+**Relevance filter.** The local model reads each web and paper result (title and abstract or snippet) with your question and the last three question/answer pairs, and scores it 0-3: 3 directly addresses the question, 2 is related but narrower or from a different angle, 1 shares keywords only, 0 is unrelated. The selector sets what is kept: **Strict** (default) keeps only 3, **Balanced** keeps 2 and 3, **Off** keeps everything. Only kept results go into the prompt and the Sources list, and if none are kept MYbot is told so. The filter takes about 10-20 seconds (one model call for all results) and RAG results are not filtered. If the model call fails you get a notice and all results are used. Every result stays in its slot in the history with its score and, for dropped ones, a short reason, and the page lists them under "Filtered out", so you can check what the filter did. The levels are set in `core.RELEVANCE_LEVELS`.
 
 **SearXNG setup** (once; no Docker): `git clone --depth 1 https://github.com/searxng/searxng ~/AI/searxng`, then in that folder `python3 -m venv .venv`, `.venv/bin/pip install -U pip setuptools wheel pyyaml msgspec typing_extensions`, `.venv/bin/pip install -r requirements.txt`, `.venv/bin/pip install --use-pep517 --no-build-isolation -e .`. Its settings are in `~/AI/searxng/mybot-settings.yml` (JSON output on; Brave, Bing, Yahoo and Crossref on; Google Scholar off. DuckDuckGo and Google CSE are on by default but soon show a CAPTCHA or rate limit when you test heavily, which is why the others are added). Start it with `scripts/start_searxng.sh` (`status` and `stop` also work; log in `~/AI/searxng/searxng.log`); it listens on http://127.0.0.1:8888 (override with `SEARXNG_URL`). If it is not running, "Search the web" and the SearXNG sources of "Find papers" report that and the answer goes on without them. OpenAlex allows a small free daily allowance per network; for more, get a free key at openalex.org and `export OPENALEX_API_KEY=...` before starting the server.
 
 ## Memory (in `core.py`)
 
-- `build_context(session)` builds the system message sent with every request and returns it together with a list of what went into it (saved in the history's `memory` slot): the SYSTEM text from the `Modelfile` (Ollama drops the Modelfile SYSTEM when a request has its own system message, so it is re-sent), the self-model, the profile of the current user, and a condensed recall of the most recent earlier sessions, including shortened thinking (budget: 5 sessions / 6000 characters). Retrieved library, web and paper results are appended.
+- `build_context(session)` builds the system message sent with every request and returns it together with a list of what went into it (saved in the history's `context` slot): the SYSTEM text from the `Modelfile` (Ollama drops the Modelfile SYSTEM when a request has its own system message, so it is re-sent), the self-model, the profile of the current user, and a condensed recall of the most recent earlier sessions, including shortened thinking (budget: 5 sessions / 6000 characters). Retrieved RAG, web and paper results are appended.
 - Self-model: `personality/self.json`. User profiles: `memory/profiles/<Name>.json`. Both are created with empty fields on first use; edit them by hand. A profile of 2,000-4,000 characters is comfortable; the context is 32k tokens. A file that is not valid JSON gives an error naming the file instead of breaking the page.
 - The sidebar lets you pick or add the person you are talking with (saved in each message's `options`) and switch memory off to compare behavior with and without it.
-- Not done yet: relevance-based recall (currently recency only).
+- **Recall relevant past chats** (checkbox): finds earlier chats about your question and adds the relevant ones to the context (kept ones are listed as `relevant_chat`). Only chats whose `rating` is above `core.MIN_RATING` (3) are considered; a chat's rating is a top-level key in its history file (1-9, default 5) that you change by hand. An active chat is kept in memory by the server, so change a rating when that chat is not open.
+  1. **Candidates by embedding.** `nomic-embed-text` (Ollama) embeds the question and each chat (title, every question and the start of every answer); the 10 closest chats (`core.RECALL_CANDIDATES`) become candidates. The embeddings are not stored in the history (they are derived data, and would swamp the readable JSON); they are cached in `data/chat_index.json` (git-ignored) and recomputed only when a chat's text changes, so each question costs one embedding call.
+  2. **Judging.** The model scores the candidates 0-3 in the same call as any web and paper results. **Chat recall level** (separate from the Relevance filter, which stays Strict by default for web and papers) decides which chats are kept: Balanced (default) keeps 2-3, Strict only 3, Off keeps all candidates without judging, which suits a small history.
+  3. **More than 10?** If there are more rated chats than candidates and the last candidate was also kept, a notice says more of them may be relevant. Raise `core.RECALL_CANDIDATES` if that happens often.
+  4. **Context size.** Kept chats share 12,000 characters (each is cut to its share, from the start). While recall is on, the recent-session recall of "Use context" drops from 5 to `core.RECENT_WITH_RECALL` (2) sessions, and chats already included there are not repeated. Recent sessions ignore ratings.
 
-## Library search (RAG over the e-library and ijCSCL articles)
+## RAG search (over the e-library and ijCSCL articles)
 
-- Tick **Search the ijCSCL and e-library documents** in the sidebar to retrieve passages for your next message. They are added to the system prompt with their APA in-text citations, and the results are saved in the answer's `library` slot (with rank order, scores and the passages MYbot was given) and shown under "Library" and "Sources". The relevance filter does not apply to the library.
+- Tick **Search the ijCSCL and e-library documents** in the sidebar to retrieve passages for your next message. They are added to the system prompt with their APA in-text citations, and the results are saved in the answer's `RAG` slot (with rank order, scores and the passages MYbot was given) and shown under "RAG" and "Sources". The relevance filter does not apply to RAG results.
 - `src/library_search.py` is copied from the CSCLbot project (`~/AI/csclbot/src/search.py`): dense `e5-base-v2` + BM25 + a page-level keyword index, merged by reciprocal rank fusion. It covers 17,441 e-library chunks, 335 chapter summaries, 463 ijCSCL article summaries and 8,226 passages of open-access articles. Retrieval only; Inkling writes the answer.
 - The index (about 140 MB) is a copy of `~/AI/csclbot/data/index` and `references.json` in `data/library/`. It is git-ignored, so on a new machine copy it from CSCLbot again. The `e5-base-v2` model must be in the Hugging Face cache (`~/.cache/huggingface`); it is loaded offline.
 - Follow-up questions are rewritten before searching (see Follow-up questions).
 
 ## Look and feel
 
-- Light green on both front ends: the colors are CSS variables at the top of `src/web/index.html` and `.streamlit/config.toml` for Streamlit. Streamlit cannot restructure the page; the FastAPI + HTML front end can, and is the route for arbitrary HTML, instructions and widgets. The sidebar's options each carry a visible instruction; the response is the main text of an answer, and memory, library, web search, papers, thinking and sources are sections that open and close.
+- Light green on both front ends: the colors are CSS variables at the top of `src/web/index.html` and `.streamlit/config.toml` for Streamlit. Streamlit cannot restructure the page; the FastAPI + HTML front end can, and is the route for arbitrary HTML, instructions and widgets. The sidebar's options each carry a visible instruction; the response is the main text of an answer, and context, recalled chats, RAG, web search, papers, thinking and sources are sections that open and close.
 
 ## End-of-day routine
 

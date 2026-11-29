@@ -33,7 +33,27 @@ with st.sidebar:
             st.rerun()
     st.markdown("**Options for your next message**")
     use_memory = st.checkbox(
-        "Use memory", value=True, help="Adds MYbot's self-model, your profile and earlier sessions."
+        "Use context",
+        value=True,
+        help="Adds MYbot's self-model, your profile and earlier sessions.",
+    )
+    use_recall = st.checkbox(
+        "Recall relevant past chats",
+        value=False,
+        help="Finds earlier chats about your question and adds the relevant ones to MYbot's "
+        'context. Only chats you rated above 3 (the "rating" in the chat\'s history file, 1-9, '
+        "default 5) are considered.",
+    )
+    recall_relevance = st.selectbox(
+        "Chat recall level",
+        ["balanced", "strict", "off"],
+        format_func=lambda level: {
+            "balanced": "Balanced: also related chats",
+            "strict": "Strict: only direct hits",
+            "off": "Off: keep the closest chats",
+        }[level],
+        help="Set apart from the relevance filter, which applies to web and paper results. "
+        "While you have few chats, Off adds the 10 closest ones.",
     )
     use_library = st.checkbox(
         "Search the ijCSCL and e-library documents",
@@ -63,9 +83,9 @@ with st.sidebar:
             "balanced": "Balanced: also related",
             "off": "Off: show everything",
         }[level],
-        help="The model scores each web and paper result against your question and the chat so "
-        "far, and drops the rest (adds about 10 seconds). Dropped ones stay listed under "
-        "Filtered out.",
+        help="The model scores each web and paper result against your question "
+        "and the chat so far, and drops the rest (adds about 10 seconds). Dropped ones stay "
+        "listed under Filtered out.",
     )
     st.divider()
     st.subheader("History")
@@ -77,11 +97,12 @@ with st.sidebar:
             st.rerun()
 
 
-def render_memory(items: list[dict]) -> None:
+def render_context(items: list[dict]) -> None:
     names = {"identity": "Identity", "self-model": "Self-model", "profile": "Profile"}
     for item in items:
-        if item["kind"] == "earlier_session":
-            what = f"Earlier chat: {item['title']} ({item['created']})"
+        if item["kind"] in ("earlier_session", "relevant_chat"):
+            label = "Relevant" if item["kind"] == "relevant_chat" else "Earlier"
+            what = f"{label} chat: {item['title']} ({item['created']})"
         else:
             what = f"{names.get(item['kind'], item['kind'])}: {item['source']}"
         st.markdown(f"- {what}, {item['chars']} characters")
@@ -92,12 +113,17 @@ def render_memory(items: list[dict]) -> None:
 def render_result(kind: str, n: int, r: dict) -> None:
     relevance = r.get("relevance")
     score = f" (relevance {relevance['score']})" if relevance else ""
-    if kind == "library":
+    if kind == "RAG":
         shown = f" (score {r['score']})" if "score" in r else ""
         st.markdown(f"{n}. **{r.get('cite', '')}** {r.get('title', '')}{shown}")
         st.caption(r.get("reference", ""))
         for passage in r.get("passages", []):
             st.markdown(f"> {passage['text']}")
+    elif kind == "recalled_chats":
+        st.markdown(
+            f"{n}. **{r['title']}** ({r['created'][:10]}, rating {r['rating']}, "
+            f"similarity {r['similarity']}){score}"
+        )
     elif kind == "web":
         st.markdown(f"{n}. [{r['title']}]({r['url']}){score}")
         st.caption(r.get("snippet", ""))
@@ -124,14 +150,16 @@ def render_results(kind: str, results: list[dict]) -> None:
 
 
 def render(message: dict) -> None:
-    """A user message, or an assistant record: the response is always shown, each slot opens."""
-    with st.chat_message(message["role"]):
+    """A user message, or a MYbot record: the response is always shown, each slot opens."""
+    with st.chat_message("user" if message["role"] == "user" else "assistant"):
         if message["role"] == "user":
-            st.markdown(message["content"])
+            st.markdown(message["query"])
             return
         options = message.get("options", {})
         if options:
-            chosen = [k for k in ("memory", "library", "web", "papers") if options.get(k)]
+            chosen = [k for k in ("context", "recall", "RAG", "web", "papers") if options.get(k)]
+            if options.get("recall") and options.get("recall_filter"):
+                chosen[chosen.index("recall")] = f"recall: {options['recall_filter']}"
             if options.get("filter") not in (None, "off") and (options["web"] or options["papers"]):
                 chosen.append(f"filter: {options['filter']}")
             st.caption(f"Options: {', '.join(chosen) or 'none'} · talking with {options['user']}")
@@ -139,11 +167,16 @@ def render(message: dict) -> None:
             st.caption(f"Searched for: {message['searched_for']}")
         for notice in message.get("notices", []):
             st.warning(notice)
-        if message.get("memory"):
-            count = len(message["memory"])
-            with st.expander(f"Memory ({count} document{'s' * (count != 1)})"):
-                render_memory(message["memory"])
-        for key, label in (("library", "Library"), ("web", "Web search"), ("papers", "Papers")):
+        if message.get("context"):
+            count = len(message["context"])
+            with st.expander(f"Context ({count} document{'s' * (count != 1)})"):
+                render_context(message["context"])
+        for key, label in (
+            ("recalled_chats", "Recalled chats"),
+            ("RAG", "RAG"),
+            ("web", "Web search"),
+            ("papers", "Papers"),
+        ):
             if key in message or options.get(key):
                 results = message.get(key, [])
                 kept = [r for r in results if r.get("relevance", {}).get("kept", True)]
@@ -182,10 +215,20 @@ elif prompt := st.chat_input(
         thinking, answer = "", ""
         try:
             with st.spinner(
-                "Searching..." if use_library or use_web or use_papers else "Thinking..."
+                "Searching..."
+                if use_recall or use_library or use_web or use_papers
+                else "Thinking..."
             ):
                 turn = core.chat_turn(
-                    session, prompt, use_memory, use_library, use_web, use_papers, relevance
+                    session,
+                    prompt,
+                    use_memory,
+                    use_library,
+                    use_web,
+                    use_papers,
+                    relevance,
+                    use_recall=use_recall,
+                    recall_relevance=recall_relevance,
                 )
                 kind, text = next(turn, ("", ""))
             for kind, text in [(kind, text), *turn]:
