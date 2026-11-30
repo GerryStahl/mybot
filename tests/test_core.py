@@ -131,6 +131,7 @@ def _fake_turn(monkeypatch, fail=False):
         seen["queries"].append(query)
         return [
             {
+                "group": "book",
                 "cite": "(Stahl, 2026, p. 1)",
                 "title": "T",
                 "reference": "R",
@@ -152,7 +153,7 @@ def test_chat_turn_follow_up_is_rewritten_for_search_and_saved(monkeypatch):
     core.add_message(session, "user", "first")
     core.add_message(session, "assistant", "reply")
 
-    events = list(core.chat_turn(session, "and why?", use_memory=False, use_library=True))
+    events = list(core.chat_turn(session, "and why?", use_memory=False, use_elibrary=True))
 
     assert events[0] == ("searched", "standalone and why?")
     assert seen["queries"] == ["standalone and why?"]
@@ -357,26 +358,30 @@ def test_chat_turn_saves_each_option_in_its_own_slot(monkeypatch):
     monkeypatch.setattr(core, "save_session", lambda s: None)
     monkeypatch.setattr(core, "build_context", lambda s, **kw: ("SYSTEM", [{"kind": "identity"}]))
     session = core.new_session("Ann")
-    events = list(core.chat_turn(session, "what?", use_memory=True, use_library=True))
+    events = list(core.chat_turn(session, "what?", use_memory=True, use_elibrary=True))
 
     context = next(text for kind, text in events if kind == "context")
-    assert context["options"]["RAG"] and context["context"] == [{"kind": "identity"}]
+    assert context["options"]["elibrary"] and context["context"] == [{"kind": "identity"}]
     saved = session["messages"][-1]
     assert saved["options"] == {
         "context": True,
-        "RAG": True,
+        "ijcscl": False,
+        "elibrary": True,
         "web": False,
         "papers": False,
         "ai_papers": False,
         "recall": False,
         "recall_filter": "balanced",
+        "ijcscl_filter": "balanced",
+        "elibrary_filter": "balanced",
         "ai_papers_filter": "balanced",
         "web_filter": "strict",
         "papers_filter": "strict",
         "user": "Ann",
         "model": core.MODEL,
     }
-    assert saved["RAG"][0]["passages"] == [{"cite": "(Stahl, 2026, p. 1)", "text": "passage"}]
+    assert saved["elibrary"][0]["passages"] == [{"cite": "(Stahl, 2026, p. 1)", "text": "passage"}]
+    assert "ijcscl" not in saved
     assert saved["context"] == [{"kind": "identity"}] and saved["context_chars"] == len("SYSTEM")
     assert saved["thinking"] == "hmm" and saved["response"] == "An answer."
     assert "web" not in saved and "papers" not in saved

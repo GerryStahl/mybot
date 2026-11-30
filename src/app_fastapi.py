@@ -32,7 +32,10 @@ class ChatRequest(BaseModel):
     session_id: str | None = None
     user: str = core.DEFAULT_USER
     use_memory: bool = True
-    use_library: bool = False
+    use_elibrary: bool = False
+    elibrary_relevance: Level = "balanced"
+    use_ijcscl: bool = False
+    ijcscl_relevance: Level = "balanced"
     use_web: bool = False
     use_papers: bool = False
     web_relevance: Level = "strict"
@@ -74,13 +77,16 @@ def stream_chat(request: ChatRequest) -> Iterator[bytes]:
             session,
             request.message,
             request.use_memory,
-            request.use_library,
+            request.use_elibrary,
             request.use_web,
             request.use_papers,
             web_relevance=request.web_relevance,
             papers_relevance=request.papers_relevance,
             use_recall=request.use_recall,
             recall_relevance=request.recall_relevance,
+            use_ijcscl=request.use_ijcscl,
+            ijcscl_relevance=request.ijcscl_relevance,
+            elibrary_relevance=request.elibrary_relevance,
             use_ai_papers=request.use_ai_papers,
             ai_papers_relevance=request.ai_papers_relevance,
         ):

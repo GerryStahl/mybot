@@ -87,60 +87,68 @@
   </div>
 
   <div class="options">
-    <h2>Options for your next message</h2>
+    <h2>Sources for your next message</h2>
     <div class="opt">
-      <label><input type="checkbox" id="memory" checked>Use context</label>
-      <span></span>
-      <button type="button" class="help" aria-label="About Use context">?</button>
-      <div class="tipbox">Adds MYbot's self-model, your profile and the most recent earlier chats to the context.</div>
-    </div>
-    <div class="opt">
-      <label><input type="checkbox" id="recall">Recall past chats</label>
+      <label><input type="checkbox" id="recall">Past chat sessions</label>
       <select id="recallrel" title="Level" disabled>
         <option value="strict">Strict</option>
         <option value="balanced" selected>Balanced</option>
         <option value="off">Off</option>
       </select>
-      <button type="button" class="help" aria-label="About Recall past chats">?</button>
+      <button type="button" class="help" aria-label="About Past chat sessions">?</button>
       <div class="tipbox">Finds earlier chats about your question and adds the relevant ones to the context. Only chats you rated above 3 (the “rating” in a chat's history file, 1-9, default 5) are considered. <b>Level:</b> Strict keeps only direct hits, Balanced also related chats, Off adds the 10 closest chats without judging.</div>
     </div>
     <div class="opt">
-      <label><input type="checkbox" id="library">Search my library</label>
-      <span></span>
-      <button type="button" class="help" aria-label="About Search my library">?</button>
-      <div class="tipbox">Searches your e-library volumes and the ijCSCL articles and gives MYbot the best passages, with APA citations and page numbers. It has no level: it always returns the best few chapters and articles.</div>
+      <label><input type="checkbox" id="ijcscl">ijCSCL articles</label>
+      <select id="ijcsclrel" title="Level" disabled>
+        <option value="strict">Strict</option>
+        <option value="balanced" selected>Balanced</option>
+        <option value="off">Off</option>
+      </select>
+      <button type="button" class="help" aria-label="About ijCSCL articles">?</button>
+      <div class="tipbox">The 470 articles, editorials and corrections of the International Journal of Computer-Supported Collaborative Learning (2006-2025). MYbot gets a short summary of every article, the full text of the open-access ones (about 90, Creative Commons) and a page-level keyword index for rare words. Cited with APA references and page numbers. <b>Level:</b> how close a passage must be to your question. Strict: close matches only. Balanced: also related ones. Off: the best few, however distant.</div>
     </div>
     <div class="opt">
-      <label><input type="checkbox" id="aipapers">Search AI papers</label>
+      <label><input type="checkbox" id="elibrary">Stahl eLibrary</label>
+      <select id="elibraryrel" title="Level" disabled>
+        <option value="strict">Strict</option>
+        <option value="balanced" selected>Balanced</option>
+        <option value="off">Off</option>
+      </select>
+      <button type="button" class="help" aria-label="About Stahl eLibrary">?</button>
+      <div class="tipbox">Your 22 e-library volumes (337 chapters): the text in short passages with book page numbers, and a summary of each chapter. A chapter is cited by the year the essay was first published, and the reference names its volume. <b>Level:</b> how close a passage must be to your question. Strict: close matches only. Balanced: also related ones. Off: the best few, however distant.</div>
+    </div>
+    <div class="opt">
+      <label><input type="checkbox" id="aipapers">AI papers</label>
       <select id="aipapersrel" title="Level" disabled>
         <option value="strict">Strict</option>
         <option value="balanced" selected>Balanced</option>
         <option value="off">Off</option>
       </select>
-      <button type="button" class="help" aria-label="About Search AI papers">?</button>
-      <div class="tipbox">Searches the AI papers, reports and books you collected (full text kept on this computer) and cites them with the PDF page numbers. <b>Level:</b> how close a paper must be to your question. Strict: close matches only. Balanced: the default. Off: the three closest papers, however distant.</div>
+      <button type="button" class="help" aria-label="About AI papers">?</button>
+      <div class="tipbox">About 60 AI papers, reports, web articles and books you collected (full text kept on this computer), cited with the PDF page numbers (printed pages for Heimann's book). <b>Level:</b> how close a passage must be to your question. Strict: close matches only. Balanced: also related ones. Off: the best few, however distant.</div>
     </div>
     <div class="opt">
-      <label><input type="checkbox" id="web">Search the web</label>
+      <label><input type="checkbox" id="web">Web search</label>
       <select id="webrel" title="Level" disabled>
         <option value="strict" selected>Strict</option>
         <option value="balanced">Balanced</option>
         <option value="off">Off</option>
       </select>
-      <button type="button" class="help" aria-label="About Search the web">?</button>
-      <div class="tipbox">Gives MYbot titles, links and snippets from the open web (needs SearXNG: scripts/start_searxng.sh). Your question is sent to outside search engines. <b>Level:</b> the model scores each result 0-3 against your question and the chat so far (adds about 10 seconds): Strict keeps direct hits, Balanced also related results, Off shows everything. Dropped results stay listed under “Filtered out”.</div>
+      <button type="button" class="help" aria-label="About Web search">?</button>
+      <div class="tipbox">Searches the open web through a local SearXNG server, which asks Bing, Brave, Yahoo and Google CSE, and gives MYbot titles, links and snippets, not whole pages (needs SearXNG: scripts/start_searxng.sh). Your question is sent to those search engines. <b>Level:</b> the model scores each result 0-3 against your question and the chat so far (adds about 10 seconds). Strict keeps direct hits, Balanced also related results, Off shows everything. Dropped results stay listed under “Filtered out”.</div>
     </div>
     <div class="opt">
-      <label><input type="checkbox" id="papers">Find papers online</label>
+      <label><input type="checkbox" id="papers">Papers search</label>
       <select id="papersrel" title="Level" disabled>
         <option value="strict" selected>Strict</option>
         <option value="balanced">Balanced</option>
         <option value="off">Off</option>
       </select>
-      <button type="button" class="help" aria-label="About Find papers online">?</button>
-      <div class="tipbox">Lists scholarly works (OpenAlex, ERIC, Semantic Scholar, Crossref, arXiv, JSTOR) with citations and links, but only abstracts, not the papers. Often best as a follow-up. Your question is sent to those services. <b>Level:</b> as for the web.</div>
+      <button type="button" class="help" aria-label="About Papers search">?</button>
+      <div class="tipbox">Looks for scholarly works in OpenAlex, ERIC, Semantic Scholar, Crossref and arXiv, plus JSTOR and arXiv through web search, and gives MYbot citation data, links and abstracts, not the papers. Often best as a follow-up. Your question is sent to those services. <b>Level:</b> the model scores each result 0-3 against your question and the chat so far (adds about 10 seconds). Strict keeps direct hits, Balanced also related results, Off shows everything. Dropped results stay listed under “Filtered out”.</div>
     </div>
-    <div class="muted" style="font-size:.78rem">The level of a source decides how strictly its results are kept. Web and online paper searches send your question to outside services.</div>
+    <div class="muted" style="font-size:.78rem">MYbot always uses its basic context: its identity, self-model, your profile and the most recent chats. The level of a source decides how strictly its results are kept; web and papers searches send your question to outside services.</div>
   </div>
 
   <div>
@@ -255,8 +263,8 @@ function slotsHtml(m) {
   const o = m.options || {};
   let h = "";
   if (m.options) {
-    const names = { context: "context", recall: "past chats", RAG: "library", ai_papers: "AI papers", web: "web", papers: "online papers" };
-    const levels = { recall: o.recall_filter, ai_papers: o.ai_papers_filter, web: o.web_filter || o.filter, papers: o.papers_filter || o.filter };
+    const names = { recall: "past chats", ijcscl: "ijCSCL", elibrary: "eLibrary", RAG: "library", ai_papers: "AI papers", web: "web", papers: "papers search" };
+    const levels = { recall: o.recall_filter, ijcscl: o.ijcscl_filter, elibrary: o.elibrary_filter, ai_papers: o.ai_papers_filter, web: o.web_filter || o.filter, papers: o.papers_filter || o.filter };
     const on = Object.keys(names).filter((k) => o[k]).map((k) => names[k] + (levels[k] ? ` (${levels[k]})` : ""));
     h += `<div class="searched">Options: ${on.length ? on.join(", ") : "none"}${o.user ? " &middot; talking with " + esc(o.user) : ""}</div>`;
   }
@@ -264,10 +272,12 @@ function slotsHtml(m) {
   for (const n of m.notices || []) h += `<div class="error">${esc(n)}</div>`;
   if (m.context) h += section(`Context (${m.context.length} document${m.context.length === 1 ? "" : "s"})`, contextHtml(m.context));
   if (m.recalled_chats || o.recall) h += section(`Recalled chats (${counts(m.recalled_chats || [])})`, chatsHtml(m.recalled_chats || []));
-  if (m.RAG || o.RAG) h += section(`Library (${(m.RAG || []).length})`, ragHtml(m.RAG || []));
+  if (m.RAG) h += section(`Library (${m.RAG.length})`, ragHtml(m.RAG));  // chats saved before the library was split
+  if (m.ijcscl || o.ijcscl) h += section(`ijCSCL articles (${(m.ijcscl || []).length})`, ragHtml(m.ijcscl || []));
+  if (m.elibrary || o.elibrary) h += section(`Stahl eLibrary (${(m.elibrary || []).length})`, ragHtml(m.elibrary || []));
   if (m.ai_papers || o.ai_papers) h += section(`AI papers (${(m.ai_papers || []).length})`, ragHtml(m.ai_papers || []));
   if (m.web || o.web) h += section(`Web search (${counts(m.web || [])})`, webHtml(m.web || []));
-  if (m.papers || o.papers) h += section(`Papers (${counts(m.papers || [])})`, papersHtml(m.papers || []));
+  if (m.papers || o.papers) h += section(`Papers search (${counts(m.papers || [])})`, papersHtml(m.papers || []));
   return h;
 }
 function botHtml(m) {
@@ -291,7 +301,7 @@ async function loadState() {
   $("model").textContent = "Local model: " + s.model;
   maxQuestions = s.max_questions;
   fillUsers(s.users, s.default_user);
-  if (!s.library_available) { $("library").disabled = true; $("library").title = "The library index is not installed (data/library)."; }
+  if (!s.library_available) for (const id of ["ijcscl", "elibrary"]) { $(id).disabled = true; $(id).title = "The library index is not installed (data/library)."; }
   if (!s.ai_papers_available) { $("aipapers").disabled = true; $("aipapers").title = "No AI papers are indexed yet (scripts/ingest_papers.py)."; }
   fillHistory(s.sessions);
   setLeft(maxQuestions);
@@ -333,7 +343,7 @@ async function send() {
   reply.innerHTML = '<div class="slots"></div><details class="slot hidden" open><summary>Thinking</summary><div class="think"></div></details><div class="response"></div>';
   const slotsBox = reply.querySelector(".slots"), details = reply.querySelector("details"),
         thinkBox = reply.querySelector(".think"), answer = reply.querySelector(".response");
-  const anySearch = ["recall", "library", "aipapers", "web", "papers"].some((id) => $(id).checked);
+  const anySearch = ["recall", "ijcscl", "elibrary", "aipapers", "web", "papers"].some((id) => $(id).checked);
   answer.innerHTML = `<span class="muted">${anySearch ? "Searching..." : "Thinking..."}</span>`;
   let searchedText = "";
   const notices = [];
@@ -342,7 +352,7 @@ async function send() {
     const response = await fetch("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: text, session_id: sessionId, user: $("user").value,
-                             use_memory: $("memory").checked, use_library: $("library").checked, use_web: $("web").checked, use_papers: $("papers").checked, web_relevance: $("webrel").value, papers_relevance: $("papersrel").value,
+                             use_ijcscl: $("ijcscl").checked, ijcscl_relevance: $("ijcsclrel").value, use_elibrary: $("elibrary").checked, elibrary_relevance: $("elibraryrel").value, use_web: $("web").checked, use_papers: $("papers").checked, web_relevance: $("webrel").value, papers_relevance: $("papersrel").value,
                              use_recall: $("recall").checked, recall_relevance: $("recallrel").value,
                              use_ai_papers: $("aipapers").checked, ai_papers_relevance: $("aipapersrel").value }),
     });

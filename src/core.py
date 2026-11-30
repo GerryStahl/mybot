@@ -60,19 +60,20 @@ def new_session(user: str = DEFAULT_USER) -> dict:
 
 # Keys of an assistant message, in the order they are saved. Each slot holds what one option or
 # stage contributed, so searches and context can be compared and evaluated afterwards:
-#   options       the choices made for this question (context/RAG/web/papers, person, model)
+#   options       the choices made for this question (sources ticked, their levels, person, model)
 #   searched_for  the standalone question searched for, if it differs from the question
 #   context       documents included in the prompt (identity, self-model, profile, past chats)
 #   context_chars size of the system prompt
 #   recalled_chats  earlier chats considered relevant to the question (title, rating, similarity and
 #                 the relevance judgment); the kept ones are listed in "context" too
-#   RAG, ai_papers, web, papers   what each search returned, in rank order; with the relevance
-#                 filter on, web and paper results carry {relevance: {score, kept, reason?}} and
-#                 only the kept ones went into the prompt and "sources"
+#   ijcscl, elibrary, ai_papers, web, papers   what each search returned, in rank order;
+#                 with the relevance filter on, web and paper results carry
+#                 {relevance: {score, kept, reason?}} and only the kept ones went into the
+#                 prompt and "sources"
 #   filter        how the relevance filter ran (model, threshold, results judged and kept, seconds)
 #   notices       searches that failed in whole or in part
 #   thinking, response     the model's reasoning and its answer
-#   sources       the references shown to the user (RAG, web and paper results combined)
+#   sources       the references shown to the user (all search results combined)
 # A user message is {role: "user", time, query}; MYbot's messages have role "MYbot".
 MESSAGE_KEYS = (
     "role",
@@ -83,6 +84,8 @@ MESSAGE_KEYS = (
     "context",
     "context_chars",
     "recalled_chats",
+    "ijcscl",
+    "elibrary",
     "RAG",
     "ai_papers",
     "web",
@@ -148,6 +151,8 @@ def add_message(
         extra = {"searched_for": searched_for, "thinking": thinking, "sources": sources, **slots}
         searches = (
             "recalled_chats",
+            "ijcscl",
+            "elibrary",
             "RAG",
             "ai_papers",
             "web",
@@ -550,9 +555,31 @@ def _library():
     return _searcher
 
 
-def search_library(query: str, books: int = 4, articles: int = 3) -> list[dict]:
-    """Hybrid search (dense + BM25 + keyword pages); the model loads on first use."""
-    return _library().search(query, books=books, articles=articles, per_doc=2)
+# how close (cosine of the best passage) a result must be to the question, by level; measured
+# on the e-library and ijCSCL index: related questions score 0.86-0.90, unrelated ones 0.73-0.81
+LIBRARY_LEVELS = {"strict": 0.86, "balanced": 0.82, "off": 0.0}
+
+
+def search_library(
+    query: str,
+    books: int = 4,
+    articles: int = 3,
+    elibrary_level: str = "balanced",
+    ijcscl_level: str = "balanced",
+) -> list[dict]:
+    """Hybrid search (dense + BM25 + keyword pages); the model loads on first use. Results have
+    group 'book' (e-library chapters) or 'article' (ijCSCL); `books` or `articles` = 0 leaves a
+    group out."""
+    return _library().search(
+        query,
+        books=books,
+        articles=articles,
+        per_doc=2,
+        min_similarity={
+            "book": LIBRARY_LEVELS[elibrary_level],
+            "article": LIBRARY_LEVELS[ijcscl_level],
+        },
+    )
 
 
 # --- AI papers: the passages indexed by scripts/ingest_papers.py --------------------------------
@@ -862,7 +889,7 @@ def chat_turn(
     session: dict,
     prompt: str,
     use_memory: bool = True,
-    use_library: bool = False,
+    use_elibrary: bool = False,
     use_web: bool = False,
     use_papers: bool = False,
     web_relevance: str = "strict",
@@ -872,19 +899,24 @@ def chat_turn(
     recall_relevance: str = "balanced",
     use_ai_papers: bool = False,
     ai_papers_relevance: str = "balanced",
+    use_ijcscl: bool = False,
+    ijcscl_relevance: str = "balanced",
+    elibrary_relevance: str = "balanced",
 ) -> Iterator[tuple[str, Any]]:
     """One question and answer, shared by all front ends; saves the session when finished.
 
     Yields ("status", text) while it works, ("searched", standalone_question) if anything is
     searched, ("notice", message) for a search or filter that failed in whole or in part (the
-    answer goes on without it), then ("context", {options, context, recalled_chats, RAG,
-    ai_papers, web, papers, filter})
+    answer goes on without it), then ("context", {options, context, recalled_chats, ijcscl,
+    elibrary, ai_papers, web, papers, filter})
     once everything that goes into the prompt is known, then ("thinking" | "content", fragment).
     Each source has its own level ("strict", "balanced" or "off"). With `use_recall`, earlier
     chats rated above MIN_RATING are ranked by embedding similarity and the closest are judged
     like web and paper results: the model scores them 0-3 and only those reaching the level's
     minimum are used ("strict" keeps direct hits (3), "balanced" 2 and up, "off" keeps all).
-    AI papers (`use_ai_papers`) are filtered by embedding similarity instead (AI_PAPER_LEVELS).
+    The e-library (`use_elibrary`), the ijCSCL articles (`use_ijcscl`) and the AI papers
+    (`use_ai_papers`) are filtered by embedding similarity instead (LIBRARY_LEVELS and
+    AI_PAPER_LEVELS).
     The saved MYbot message holds each of these in its own slot (see MESSAGE_KEYS). If
     anything else fails the session is left as it was, and the error is raised. The conversation
     so far is always sent, so general follow-ups work without searching.
@@ -895,12 +927,15 @@ def chat_turn(
         )
     options = {
         "context": use_memory,
-        "RAG": use_library,
+        "ijcscl": use_ijcscl,
+        "elibrary": use_elibrary,
         "ai_papers": use_ai_papers,
         "web": use_web,
         "papers": use_papers,
         "recall": use_recall,
         "recall_filter": recall_relevance,
+        "ijcscl_filter": ijcscl_relevance,
+        "elibrary_filter": elibrary_relevance,
         "ai_papers_filter": ai_papers_relevance,
         "web_filter": web_relevance,
         "papers_filter": papers_relevance,
@@ -910,7 +945,7 @@ def chat_turn(
     retrieved, sources, notices, slots, searched = [], [], [], {}, ""
     web_results = paper_results = None  # None: not searched, or the search failed
     chat_results, chat_digests, eligible = None, {}, 0  # None: not recalled, or recalling failed
-    if use_library or use_ai_papers or use_web or use_papers or use_recall:
+    if use_elibrary or use_ijcscl or use_ai_papers or use_web or use_papers or use_recall:
         searched = standalone_question(prompt, session, model)
         yield "searched", searched
         yield "status", "Searching..."
@@ -923,11 +958,22 @@ def chat_turn(
         except Exception as error:  # embedding model missing, Ollama not running, ...
             notices.append(f"Recalling earlier chats failed ({error}); answering without it.")
             yield "notice", notices[-1]
-    if use_library:
-        results = search_library(searched)
+    if use_elibrary or use_ijcscl:
+        results = search_library(
+            searched,
+            books=4 if use_elibrary else 0,
+            articles=3 if use_ijcscl else 0,
+            elibrary_level=elibrary_relevance,
+            ijcscl_level=ijcscl_relevance,
+        )
         retrieved.append(format_library_context(results, shown))
         sources += library_sources(results)
-        slots["RAG"] = library_slot(results)
+        for use, name, group in (
+            (use_elibrary, "elibrary", "book"),
+            (use_ijcscl, "ijcscl", "article"),
+        ):
+            if use:
+                slots[name] = library_slot([r for r in results if r["group"] == group])
     if use_ai_papers:
         try:
             results = search_ai_papers(searched, ai_papers_relevance)

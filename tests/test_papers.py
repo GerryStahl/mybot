@@ -66,7 +66,7 @@ def test_paper_results_keep_only_papers_close_to_the_question():
     searcher.paper_hits = lambda query: hits
     searcher.result = lambda doc_id, hits, score, per_doc: {"id": doc_id}
     found = searcher.paper_results("q", papers=3, per_doc=2)
-    assert [(r["id"], r["similarity"]) for r in found] == [("ai:a", 0.86)]
+    assert [r["id"] for r in found] == ["ai:a"]
     everything = searcher.paper_results("q", papers=3, per_doc=2, min_similarity=0.0)
     assert [r["id"] for r in everything] == ["ai:a", "ai:b"]  # level off: closest regardless
     assert searcher.paper_results("q", papers=3, per_doc=2, min_similarity=0.9) == []
@@ -116,3 +116,33 @@ def test_chat_turn_searches_ai_papers_at_their_own_level(monkeypatch):
         "AI research papers" in prompts[0][0]["content"]
         and "agents remember" in prompts[0][0]["content"]
     )
+
+
+def test_library_search_floors_per_group_and_can_leave_a_group_out():
+    library_search = pytest.importorskip("library_search")
+    searcher = library_search.Searcher.__new__(library_search.Searcher)
+    chunk = {"kind": "chunk", "page": 1, "page_end": 1, "text": "t"}
+    hits = [
+        (0.03, {**chunk, "doc_id": "elibrary:1.1", "similarity": 0.90}),
+        (0.02, {**chunk, "doc_id": "elibrary:1.2", "similarity": 0.70}),
+        (0.025, {**chunk, "doc_id": "ijcscl:a", "similarity": 0.85}),
+        (0.01, {**chunk, "doc_id": "ijcscl:b", "similarity": 0.60}),
+    ]
+    searcher.refresh_references = lambda: None
+    searcher.rank_items = lambda query: (hits, None)
+    searcher.summary_by_doc = {}
+    searcher.result = lambda doc_id, hits, score, per_doc: {"id": doc_id}
+
+    def ids(**kwargs):
+        return [(r["group"], r["id"]) for r in searcher.search("q", **kwargs)]
+
+    assert ids() == [
+        ("book", "elibrary:1.1"),
+        ("book", "elibrary:1.2"),
+        ("article", "ijcscl:a"),
+        ("article", "ijcscl:b"),
+    ]
+    floor = {"book": 0.8, "article": 0.8}
+    assert ids(min_similarity=floor) == [("book", "elibrary:1.1"), ("article", "ijcscl:a")]
+    assert ids(books=0, min_similarity=floor) == [("article", "ijcscl:a")]
+    assert ids(articles=0, min_similarity={"book": 0.95}) == []

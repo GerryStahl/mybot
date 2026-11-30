@@ -166,7 +166,8 @@ class Searcher:
 
     def rank_items(self, query: str) -> tuple[list[tuple[float, dict]], dict | None]:
         q = self.model.encode(QUERY_PREFIX + query, normalize_embeddings=True)
-        dense = np.argsort(-(self.vectors @ q))[:CANDIDATES]
+        cosine = self.vectors @ q
+        dense = np.argsort(-cosine)[:CANDIDATES]
         tokens = bm25s.tokenize(query, stopwords="en", stemmer=self.stemmer, show_progress=False)
         hits, scores = self.bm25.retrieve(tokens, k=CANDIDATES, show_progress=False)
         sparse = [int(i) for i, s in zip(hits[0], scores[0]) if s > 0]
@@ -175,7 +176,7 @@ class Searcher:
         for ranking in (dense.tolist(), sparse):
             for rank, n in enumerate(ranking, 1):
                 fused[n] += 1.0 / (RRF_K + rank)
-                items[n] = self.items[n]
+                items[n] = {**self.items[n], "similarity": float(cosine[n])}
         kw_items, overview = self.keyword_items(query)
         for rank, item in enumerate(kw_items, 1):
             key = ("kw", item["doc_id"])
@@ -226,18 +227,24 @@ class Searcher:
                 scored.append((hits[0][0] + 0.3 * sum(s for s, _ in hits[1:3]), doc_id, hits))
         scored.sort(key=lambda t: -t[0])
         return [
-            {
-                **self.result(doc_id, hits, score, per_doc),
-                "group": "paper",
-                "similarity": round(max(i["similarity"] for _, i in hits), 3),
-            }
+            {**self.result(doc_id, hits, score, per_doc), "group": "paper"}
             for score, doc_id, hits in scored[:papers]
         ]
 
-    def search(self, query: str, books: int = 5, articles: int = 4, per_doc: int = 2) -> list[dict]:
+    def search(
+        self,
+        query: str,
+        books: int = 5,
+        articles: int = 4,
+        per_doc: int = 2,
+        min_similarity: dict[str, float] | None = None,
+    ) -> list[dict]:
         """Best book/chapter documents and best ijCSCL articles, ranked separately (17,000 book chunks
         would otherwise crowd out the 460 article summaries). Results carry group 'book' or 'article'.
-        For a rare term the two earliest matching articles are added, so "when" questions can be answered."""
+        For a rare term the two earliest matching articles are added, so "when" questions can be answered.
+        `min_similarity` ({"book": x, "article": y}, cosine of a document's best passage) drops results
+        that are not close to the question; a document found by a rare keyword is kept anyway."""
+        min_similarity = min_similarity or {}
         self.refresh_references()
         ranked_items, overview = self.rank_items(query)
         by_doc: dict[str, list[tuple[float, dict]]] = defaultdict(list)
@@ -261,9 +268,16 @@ class Searcher:
             )
         out = []
         for group, limit in (("book", books), ("article", articles)):
-            picked = [t for t in scored if t[1].startswith("ijcscl:") == (group == "article")][
-                :limit
-            ]
+            floor = min_similarity.get(group, 0.0)
+            picked = [
+                t
+                for t in scored
+                if t[1].startswith("ijcscl:") == (group == "article")
+                and (
+                    max((i.get("similarity", 1.0) for _, i in t[2]), default=1.0) >= floor
+                    or any(i["kind"] == "article_pages" for _, i in t[2])
+                )
+            ][:limit]
             if group == "article" and overview:
                 picked += [by_id[d] for d in earliest[:2] if d in by_id and by_id[d] not in picked]
             for score, doc_id, hits in picked:
@@ -283,7 +297,8 @@ class Searcher:
                 f"{overview['first']}-{overview['last']}. The earliest of them: {'; '.join(earliest_cites)}. "
                 "The word does occur on those pages, but the articles' text is not available, so what they say about it is unknown."
             )
-            next(r for r in out if r["group"] == "article")["note"] = note
+            if first := next((r for r in out if r["group"] == "article"), None):
+                first["note"] = note
         return out
 
     def result(
@@ -297,6 +312,11 @@ class Searcher:
             "id": doc_id,
             "type": doc["type"],
             "score": score,
+            **(
+                {"similarity": round(max(i["similarity"] for _, i in hits if "similarity" in i), 3)}
+                if any("similarity" in i for _, i in hits)
+                else {}
+            ),
             "cite": in_text(doc, pages),
             "cite_short": doc["cite_short"],
             "title": doc["title"],

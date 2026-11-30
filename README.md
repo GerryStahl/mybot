@@ -125,7 +125,7 @@ Future step: bring much of MYbot's functionality to the online CSCLbot (https://
 
 ## AI papers in the RAG
 
-About 59 PDFs (arXiv papers, Anthropic and other research pages saved as PDF, a thesis, Heimann's book *Sutskever's List*, blog articles) are indexed and searched with the **Search AI papers** option (separate from **Search my library**, which covers your e-library and the ijCSCL articles); results are cited like "(Park et al., 2023, pp. 8-10)" and shown under "AI papers". Full text stays on this computer (`data/papers/`, `data/library/papers/`, both git-ignored); only reference data is shared with the other projects.
+About 59 PDFs (arXiv papers, Anthropic and other research pages saved as PDF, a thesis, Heimann's book *Sutskever's List*, blog articles) are indexed and searched with the **AI papers** source (separate from **Stahl eLibrary** and **ijCSCL articles**); results are cited like "(Park et al., 2023, pp. 8-10)" and shown under "AI papers". Full text stays on this computer (`data/papers/`, `data/library/papers/`, both git-ignored); only reference data is shared with the other projects.
 
 - **Add or change papers:** put PDFs in `data/papers/`, then run, in this order, `.venv/bin/python scripts/catalog_papers.py` (lists new files in `data/papers/catalog.csv`, where you can set `include` to `no`, and adds a row for each to `~/AI/elibrary/references/documents.csv`: arXiv papers get authors, year and title from arXiv; for other PDFs the title, site, URL and year are guessed and the row is flagged in its `review` column), then check the new `ai:` rows in `documents.csv` and run `~/AI/elibrary/references/build_references.py` (this also corrects references later, with no re-indexing), then `.venv/bin/python scripts/ingest_papers.py` (only new or changed files are embedded).
 - **How the text is cut:** `scripts/ingest_papers.py` reads each PDF page by page (PyMuPDF), drops running heads, footers, page numbers and the reference list, joins hyphenated words, keeps paragraphs whole and gathers them into passages of about 170 words; a new section heading starts a new passage, and an overlong paragraph is split at sentence ends. Each passage keeps its PDF page range and section heading. Passages are embedded with `e5-base-v2` and indexed with BM25 in `data/library/papers/`; the search fuses the two rankings like it does for the books.
@@ -164,12 +164,12 @@ A chat has `id`, `model`, `user`, `created`, `title` (the chat name), `rating` (
 
 | Slot | Holds |
 |---|---|
-| `options` | the choices for this question: `context`, `recall`, `RAG`, `ai_papers`, `web`, `papers` (true/false), the level of each source `recall_filter`, `ai_papers_filter`, `web_filter`, `papers_filter` (off/balanced/strict), `user`, `model` (chats saved before the per-source levels have one `filter` instead) |
+| `options` | the choices for this question: `recall`, `ijcscl`, `elibrary`, `ai_papers`, `web`, `papers` (true/false), the level of each source `recall_filter`, `ijcscl_filter`, `elibrary_filter`, `ai_papers_filter`, `web_filter`, `papers_filter` (off/balanced/strict), `context` (always true now), `user`, `model` (older chats have `RAG` and one `filter` instead) |
 | `searched_for` | the standalone question that was searched, if it differs from the question asked |
 | `context` | each document in the context: `identity` (Modelfile), `self-model` and `profile` (saved in full, since they change), `earlier_session` (id, title, date), each with its `chars` |
 | `context_chars` | size of the whole system prompt |
 | `recalled_chats` | with "Recall relevant past chats": the earlier chats considered (up to 10) (`title`, `created`, `rating`, embedding `similarity`) with the relevance judgment, as for web results; the kept ones are also listed in `context` as `relevant_chat` |
-| `RAG`, `ai_papers`, `web`, `papers` | what each search returned, in rank order, with the citation data and passages or snippets MYbot was given (RAG results also have `score`, AI papers `similarity`). An empty list means it searched and found nothing. With the relevance filter on, each web and paper result also has `relevance: {score, kept, reason?}` and only the kept ones were used. |
+| `ijcscl`, `elibrary`, `ai_papers`, `web`, `papers` | what each search returned, in rank order, with the citation data and passages or snippets MYbot was given (library and AI-paper results also have `score` and `similarity`). An empty list means it searched and found nothing. With the relevance filter on, each web and paper result also has `relevance: {score, kept, reason?}` and only the kept ones were used. |
 | `filter` | how the relevance filter ran: `model`, then `web_level`/`web_min_score`, `papers_level`/`papers_min_score` and `recall_level`/`recall_min_score` for the sources that were judged, results `judged` and `kept`, `seconds` |
 | `notices` | searches that failed in whole or in part |
 | `thinking`, `response` | the model's reasoning and its answer |
@@ -187,12 +187,23 @@ The page shows `response` as the main text and every other slot as a section tha
 
 ## Options panel, Web search and Find papers
 
-The sidebar lists one row per source: a checkbox, a level selector where it applies (active only while the box is ticked) and a "?" that opens that option's instructions. The rows are Use context, Recall past chats, Search my library, Search AI papers, Search the web and Find papers online; the instructions live in `src/web/index.html`.
+MYbot always uses its basic context (its identity from the Modelfile, the self-model, the profile of the person it is talking with and the most recent chats). The sidebar then lists six sources, one row each: a checkbox, a level selector (active only while the box is ticked) and a "?" that opens that source's instructions (they live in `src/web/index.html`).
 
-Two independent checkboxes (use none, one or both, with or without RAG):
+| Source | What it searches | Level means |
+|---|---|---|
+| Past chat sessions | your earlier chats rated above 3 | embedding similarity picks 10 candidates, the model judges them 0-3 |
+| ijCSCL articles | the 470 ijCSCL articles, editorials and corrections: a summary of each, the full text of the ~90 open-access ones, and a keyword index for rare words (same index as the e-library, group "article") | embedding similarity of the best passage |
+| Stahl eLibrary | the 22 volumes (337 chapters): passages with book page numbers and chapter summaries (group "book") | embedding similarity |
+| AI papers | the PDFs in `data/papers/` (see above) | embedding similarity |
+| Web search | the open web through the local SearXNG server (Bing, Brave, Yahoo, Google CSE): titles, links, snippets | the model judges each result 0-3 |
+| Papers search | scholarly sources (OpenAlex, ERIC, Semantic Scholar, Crossref, arXiv, and JSTOR and arXiv through web search): citation data, links and abstracts | the model judges each result 0-3 |
 
-- **Search the web** gives MYbot titles, links and snippets from the open web, to answer from. It uses a local SearXNG metasearch server (`src/web_search.py`).
-- **Find papers** lists scholarly works with an in-text citation, an APA-style reference and a link, often best as a follow-up question after a web or RAG answer. It searches, in parallel (about 5 seconds, `src/paper_search.py`): OpenAlex and ERIC directly (no account), plus Semantic Scholar, Crossref and arXiv through SearXNG, plus `site:jstor.org` and `site:arxiv.org` web searches. Results are merged, de-duplicated and interleaved (at most 14). If some sources fail, you get a notice and the rest are used.
+Strict keeps close or direct matches, Balanced also related ones, Off keeps everything (the best few for the local sources). The similarity cut-offs are `core.LIBRARY_LEVELS` (0.86 / 0.82) and `core.AI_PAPER_LEVELS` (0.85 / 0.80); on the e-library index, related questions score 0.86-0.90 and unrelated ones 0.73-0.81.
+
+Web search and Papers search are independent (use none, one or both):
+
+- **Web search** gives MYbot titles, links and snippets from the open web, to answer from. It uses a local SearXNG metasearch server (`src/web_search.py`).
+- **Papers search** lists scholarly works with an in-text citation, an APA-style reference and a link, often best as a follow-up question after a web or RAG answer. It searches, in parallel (about 5 seconds, `src/paper_search.py`): OpenAlex and ERIC directly (no account), plus Semantic Scholar, Crossref and arXiv through SearXNG, plus `site:jstor.org` and `site:arxiv.org` web searches. Results are merged, de-duplicated and interleaved (at most 14). If some sources fail, you get a notice and the rest are used.
 - Only titles, citation data and abstracts or snippets are retrieved, not the papers. MYbot is told to cite only what the results show and never to invent links. Links in answers and in the saved `sources` are clickable.
 - Not searched directly: Google Scholar (blocks automated queries) and arXiv's own API (rate-limits strictly; arXiv is reached through SearXNG instead). JSTOR has no free search API, so only titles and snippets from a `site:jstor.org` search are available, and most JSTOR full texts need access.
 - Both options send your (rewritten) question to outside services; everything else in MYbot stays on this computer.
@@ -211,11 +222,11 @@ Two independent checkboxes (use none, one or both, with or without RAG):
   1. **Candidates by embedding.** `nomic-embed-text` (Ollama) embeds the question and each chat (title, every question and the start of every answer); the 10 closest chats (`core.RECALL_CANDIDATES`) become candidates. The embeddings are not stored in the history (they are derived data, and would swamp the readable JSON); they are cached in `data/chat_index.json` (git-ignored) and recomputed only when a chat's text changes, so each question costs one embedding call.
   2. **Judging.** The model scores the candidates 0-3 in the same call as any web and paper results. **Chat recall level** (its own selector; web and online papers stay Strict by default) decides which chats are kept: Balanced (default) keeps 2-3, Strict only 3, Off keeps all candidates without judging, which suits a small history.
   3. **More than 10?** If there are more rated chats than candidates and the last candidate was also kept, a notice says more of them may be relevant. Raise `core.RECALL_CANDIDATES` if that happens often.
-  4. **Context size.** Kept chats share 12,000 characters (each is cut to its share, from the start). While recall is on, the recent-session recall of "Use context" drops from 5 to `core.RECENT_WITH_RECALL` (2) sessions, and chats already included there are not repeated. Recent sessions ignore ratings.
+  4. **Context size.** Kept chats share 12,000 characters (each is cut to its share, from the start). While recall is on, the recent-session part of the basic context drops from 5 to `core.RECENT_WITH_RECALL` (2) sessions, and chats already included there are not repeated. Recent sessions ignore ratings.
 
 ## RAG search (over the e-library and ijCSCL articles)
 
-- Tick **Search my library** in the sidebar to retrieve passages for your next message. They are added to the system prompt with their APA in-text citations, and the results are saved in the answer's `RAG` slot (with rank order, scores and the passages MYbot was given) and shown under "Library" and "Sources" (full APA references). The levels do not apply to library results.
+- Tick **ijCSCL articles** and/or **Stahl eLibrary** in the sidebar to retrieve passages for your next message. They are added to the system prompt with their APA in-text citations, and the results are saved in the answer's `ijcscl` and `elibrary` slots (with rank order, scores, similarity and the passages MYbot was given) and shown under "ijCSCL articles", "Stahl eLibrary" and "Sources" (full APA references). Chats saved before the split have one `RAG` slot.
 - `src/library_search.py` is copied from the CSCLbot project (`~/AI/csclbot/src/search.py`): dense `e5-base-v2` + BM25 + a page-level keyword index, merged by reciprocal rank fusion. It covers 17,441 e-library chunks, 335 chapter summaries, 463 ijCSCL article summaries and 8,226 passages of open-access articles. Retrieval only; Inkling writes the answer.
 - Reference data (authors, years, titles, APA references) is kept apart from the index, so correcting it needs no new embeddings. It is maintained in one place for all projects, `~/AI/elibrary/references/` (see its README): edit `books.csv` or `documents.csv` there and run `build_references.py`, which also writes `data/library/references.json` here. A chapter is cited by the year the essay was first published, for example "(Stahl, 1975, pp. 19, 22)".
 - The index (about 140 MB) is a copy of `~/AI/csclbot/data/index` and `references.json` in `data/library/`. It is git-ignored, so on a new machine copy it from CSCLbot again. The `e5-base-v2` model must be in the Hugging Face cache (`~/.cache/huggingface`); it is loaded offline.
