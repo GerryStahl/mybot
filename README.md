@@ -121,6 +121,8 @@ Working: a local chat with the `mybot` model (Inkling 2 Mini) in a web front end
 
 Not done yet: ingesting a first set of AI papers (about two dozen PDFs, full text kept local, treated like the Springer articles in CSCLbot) into the RAG, which needs a new reference type in `~/AI/elibrary/references/build_references.py` and a page-level indexing script; fine-tuning or post-training on your essays and the journal articles; filtering of RAG results; analysis tools for the saved reasoning.
 
+Future step: bring much of MYbot's functionality to the online CSCLbot (https://csclbot.gerrystahl.net), which serves CSCL researchers rather than people studying AI agent cognition. Candidates: relevance-based recall of earlier chats, the model-based relevance filter, web and paper search, slotted records that show what each option contributed, and the options sidebar. They would need to fit CSCLbot's public setting (hosted model, per-visitor limits and spending cap, no personal memory or profiles) and its copyright rules.
+
 ## Running MYbot
 
 - Setup (once): `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then `ollama create mybot -f Modelfile` (Ollama must be running).
@@ -141,6 +143,7 @@ Not done yet: ingesting a first set of AI papers (about two dozen PDFs, full tex
 | `src/app_fastapi.py`, `src/web/index.html` | FastAPI server and the HTML page |
 | `scripts/end_of_day.sh`, `scripts/start_searxng.sh` | end-of-day routine; start/stop SearXNG |
 | `tests/` | pytest tests |
+| `data/papers/` | PDFs of AI papers for the planned ingest, with `manifest.csv` (arXiv id, version, licence, links); git-ignored |
 | `history/`, `memory/profiles/`, `personality/self.json`, `data/library/` | your chats, profiles, self-model and the library index; git-ignored because the repository is public |
 | `config/`, `data/`, `learning/` | placeholders for later work |
 
