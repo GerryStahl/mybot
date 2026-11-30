@@ -9,8 +9,9 @@ For every file marked include=yes the script
      section heading it is under;
   3. embeds the passages (intfloat/e5-base-v2, the same model as the e-library index) and builds a
      BM25 index, in data/library/papers/ (git-ignored, rebuildable).
-Page numbers are PDF pages (1 = first page of the file); for papers whose printed page numbers
-differ they are the page of the PDF, not of the print edition. Titles and references come from the
+Page numbers are PDF pages (1 = first page of the file); for a book whose printed numbers differ,
+put the number of front-matter pages in the `page_offset` column of catalog.csv: those pages are
+skipped and the rest are numbered as in print. Titles and references come from the
 shared table ~/AI/elibrary/references/documents.csv, so correcting a reference needs no re-indexing.
 Papers whose file has not changed are not embedded again.
 
@@ -60,23 +61,32 @@ def signature(text: str) -> str:
 
 def read_blocks(pdf: fitz.Document) -> list[list[str]]:
     """Text blocks of every page in reading order, without running heads and footers."""
-    pages = [
-        [clean(b[4]) for b in page.get_text("blocks", sort=True) if b[6] == 0 and b[4].strip()]
-        for page in pdf
-    ]
+    pages, edge = [], []  # edge: which blocks lie in the top or bottom margin
+    for page in pdf:
+        found = [b for b in page.get_text("blocks", sort=True) if b[6] == 0 and b[4].strip()]
+        height = page.rect.height
+        pages.append([clean(b[4]) for b in found])
+        edge.append([b[3] < 0.1 * height or b[1] > 0.9 * height for b in found])
     seen: Counter = Counter()
-    for blocks in pages:
+    seen_edge: Counter = Counter()
+    for blocks, margins in zip(pages, edge):
         seen.update({signature(b) for b in blocks if len(b) < 140})
-    limit = max(3, int(0.35 * len(pdf)))
+        seen_edge.update({signature(b) for b, m in zip(blocks, margins) if m and len(b) < 140})
+    limit = max(
+        3, int(0.35 * len(pdf))
+    )  # everywhere; or 3 times in a margin (chapter running heads)
     return [
         [
             b
-            for b in blocks
-            if not (len(b) < 140 and seen[signature(b)] >= limit)
+            for b, margin in zip(blocks, margins)
+            if not (
+                len(b) < 140
+                and (seen[signature(b)] >= limit or (margin and seen_edge[signature(b)] >= 3))
+            )
             and not re.fullmatch(r"[\d\s/.,|–-]*", b)
             and not re.fullmatch(r"https?://\S+(\s+\d+/\d+)?", b)
         ]
-        for blocks in pages
+        for blocks, margins in zip(pages, edge)
     ]
 
 
@@ -123,7 +133,9 @@ def split_long(paragraph: dict) -> list[dict]:
     return [{**paragraph, "text": p} for p in parts]
 
 
-def passages(pdf: fitz.Document) -> list[dict]:
+def passages(pdf: fitz.Document, offset: int = 0) -> list[dict]:
+    """Passages of a PDF. With `offset`, the first `offset` pages (front matter) are skipped and
+    page numbers count from the next page, as in the print edition."""
     items, current, words, section = [], [], 0, ""
 
     def flush() -> None:
@@ -139,7 +151,8 @@ def passages(pdf: fitz.Document) -> list[dict]:
             )
         current, words = [], 0
 
-    for paragraph in (q for p in paragraphs(read_blocks(pdf)) for q in split_long(p)):
+    pages = read_blocks(pdf)[offset:]
+    for paragraph in (q for p in paragraphs(pages) for q in split_long(p)):
         if paragraph["heading"]:
             if words >= MIN_WORDS:
                 flush()
@@ -204,7 +217,7 @@ def main() -> None:
             state[row["id"]] = old_state[row["id"]]
             continue
         pdf = fitz.open(path)
-        found = passages(pdf)
+        found = passages(pdf, int(row.get("page_offset") or 0))
         words = sum(len(p["text"].split()) for p in found)
         state[row["id"]] = {
             "file": row["file"],

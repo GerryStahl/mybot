@@ -222,6 +222,7 @@ def main() -> None:
                         "file": path.name,
                         "id": "",
                         "include": "no",
+                        "page_offset": "",
                         "note": f"same file as {seen_hash[digest]}",
                     }
                 )
@@ -247,6 +248,7 @@ def main() -> None:
                     "file": path.name,
                     "id": "",
                     "include": "no",
+                    "page_offset": "",
                     "note": f"same paper (arXiv:{arx}) as another file",
                 }
             )
@@ -291,6 +293,7 @@ def main() -> None:
                 "file": path.name,
                 "id": doc_id,
                 "include": "no" if skip else "yes",
+                "page_offset": "",
                 "note": skip or "",
             }
         )
@@ -301,7 +304,7 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(documents)
     with CATALOG.open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=["file", "id", "include", "note"])
+        writer = csv.DictWriter(f, fieldnames=["file", "id", "include", "page_offset", "note"])
         writer.writeheader()
         writer.writerows(catalog)
     print(f"{len(pending)} new files; {sum(c['include'] == 'yes' for c in catalog)} to index")

@@ -119,7 +119,7 @@ nomic-embed-text:latest	137M	274 MB	F16
 
 Working: a local chat with the `mybot` model (Inkling 2 Mini) in a web front end; memory (self-model, user profiles, recall of recent chats and of relevant rated chats); search of the e-library and ijCSCL articles (RAG); web search; paper search; a model-based relevance filter; follow-up questions; and a history that records, for every answer, the options chosen and what each option contributed. References come from one shared source (`~/AI/elibrary/references/`) and chapters are cited by the year the essay was first published.
 
-Not done yet: checking the reference data of the new AI papers (many authors, years and sites were guessed from the PDFs; see AI papers below); splitting `Sutskever's_List.pdf` (a 336-page compilation) into separate papers; fine-tuning or post-training on your essays and the journal articles; filtering of RAG results; analysis tools for the saved reasoning.
+Not done yet: checking the reference data of the new AI papers (many authors, years and sites were guessed from the PDFs; see AI papers below); fine-tuning or post-training on your essays and the journal articles; filtering of RAG results; analysis tools for the saved reasoning.
 
 Future step: bring much of MYbot's functionality to the online CSCLbot (https://csclbot.gerrystahl.net), which serves CSCL researchers rather than people studying AI agent cognition. Candidates: relevance-based recall of earlier chats, the model-based relevance filter, web and paper search, slotted records that show what each option contributed, and the options sidebar. They would need to fit CSCLbot's public setting (hosted model, per-visitor limits and spending cap, no personal memory or profiles) and its copyright rules.
 
