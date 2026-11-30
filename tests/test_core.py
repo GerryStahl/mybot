@@ -2,6 +2,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import core  # noqa: E402
 
@@ -722,3 +724,19 @@ def test_recall_level_is_separate_from_the_web_filter_and_warns_when_more_may_ex
     assert [c["session_id"] for c in included["relevant_chats"]] == ["a", "b"]  # all kept
     assert "filter" not in session["messages"][-1]  # nothing to judge
     assert any(k == "notice" and "30 rated chats" in t for k, t in events)
+
+
+def test_searcher_rereads_changed_references(tmp_path, monkeypatch):
+    pytest.importorskip("bm25s")
+    import library_search
+
+    refs = tmp_path / "references.json"
+    refs.write_text(json.dumps({"documents": [{"id": "a", "year": 2010}]}))
+    monkeypatch.setattr(library_search, "REFS", refs)
+    searcher = library_search.Searcher.__new__(library_search.Searcher)
+    searcher.refs_stamp = None
+    searcher.refresh_references()
+    assert searcher.refs["a"]["year"] == 2010
+    refs.write_text(json.dumps({"documents": [{"id": "a", "year": 1975}]}))
+    searcher.refresh_references()
+    assert searcher.refs["a"]["year"] == 1975

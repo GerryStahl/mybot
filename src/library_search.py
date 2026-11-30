@@ -61,7 +61,8 @@ class Searcher:
         self.bm25 = bm25s.BM25.load(str(INDEX_DIR / "bm25"))
         self.stemmer = Stemmer.Stemmer("english")
         self.model = SentenceTransformer(MODEL_NAME)
-        self.refs = {d["id"]: d for d in json.loads(REFS.read_text(encoding="utf-8"))["documents"]}
+        self.refs_stamp = None
+        self.refresh_references()
         self.summary_by_doc = {i["doc_id"]: i for i in self.items if i["kind"] == "article_summary"}
         self.kw = self.kw_pages = None
         if (INDEX_DIR / "kw_bm25").exists():  # page-level keyword index of the articles (no text)
@@ -69,6 +70,14 @@ class Searcher:
             self.kw_pages = [
                 json.loads(line) for line in (INDEX_DIR / "kw_pages.jsonl").open(encoding="utf-8")
             ]
+
+    def refresh_references(self) -> None:
+        """(Re)read references.json when it has changed, so corrections show without a restart."""
+        stamp = REFS.stat().st_mtime_ns
+        if stamp != self.refs_stamp:
+            documents = json.loads(REFS.read_text(encoding="utf-8"))["documents"]
+            self.refs = {d["id"]: d for d in documents}
+            self.refs_stamp = stamp
 
     def page_scores(self, tokens: list[str]) -> dict[str, list[tuple[float, int]]]:
         """doc_id -> [(score, printed page)] for the pages that match at least one of the (stemmed) tokens."""
@@ -169,6 +178,7 @@ class Searcher:
         """Best book/chapter documents and best ijCSCL articles, ranked separately (17,000 book chunks
         would otherwise crowd out the 460 article summaries). Results carry group 'book' or 'article'.
         For a rare term the two earliest matching articles are added, so "when" questions can be answered."""
+        self.refresh_references()
         ranked_items, overview = self.rank_items(query)
         by_doc: dict[str, list[tuple[float, dict]]] = defaultdict(list)
         for score, item in ranked_items:
