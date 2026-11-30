@@ -117,7 +117,7 @@ nomic-embed-text:latest	137M	274 MB	F16
 
 ## Status
 
-Working: a local chat with the `mybot` model (Inkling 2 Mini) in a web front end; memory (self-model, user profiles, recall of recent chats and of relevant rated chats); search of the e-library and ijCSCL articles (RAG); web search; paper search; a model-based relevance filter; follow-up questions; and a history that records, for every answer, the options chosen and what each option contributed. References come from one shared source (`~/AI/elibrary/references/`) and chapters are cited by the year the essay was first published.
+Working: a local chat with the `mybot` model (Inkling 2 Mini) in a web front end; basic context (self-model, user profile, recent chats); six sources to tick, each with a level (Strict, Balanced, Off): past chat sessions, ijCSCL articles, Stahl eLibrary, AI papers (the last three are RAG over local indexes), web search and papers search (see "Options panel" below for what each searches); a model-based relevance filter; follow-up questions; and a history that records, for every answer, the options chosen and what each option contributed. References come from one shared source (`~/AI/elibrary/references/`) and chapters are cited by the year the essay was first published.
 
 Not done yet: checking the reference data of the new AI papers (many authors, years and sites were guessed from the PDFs; see AI papers below); fine-tuning or post-training on your essays and the journal articles; filtering of RAG results; analysis tools for the saved reasoning.
 
