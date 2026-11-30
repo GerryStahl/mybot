@@ -119,9 +119,19 @@ nomic-embed-text:latest	137M	274 MB	F16
 
 Working: a local chat with the `mybot` model (Inkling 2 Mini) in a web front end; memory (self-model, user profiles, recall of recent chats and of relevant rated chats); search of the e-library and ijCSCL articles (RAG); web search; paper search; a model-based relevance filter; follow-up questions; and a history that records, for every answer, the options chosen and what each option contributed. References come from one shared source (`~/AI/elibrary/references/`) and chapters are cited by the year the essay was first published.
 
-Not done yet: ingesting a first set of AI papers (about two dozen PDFs, full text kept local, treated like the Springer articles in CSCLbot) into the RAG, which needs a new reference type in `~/AI/elibrary/references/build_references.py` and a page-level indexing script; fine-tuning or post-training on your essays and the journal articles; filtering of RAG results; analysis tools for the saved reasoning.
+Not done yet: checking the reference data of the new AI papers (many authors, years and sites were guessed from the PDFs; see AI papers below); splitting `Sutskever's_List.pdf` (a 336-page compilation) into separate papers; fine-tuning or post-training on your essays and the journal articles; filtering of RAG results; analysis tools for the saved reasoning.
 
 Future step: bring much of MYbot's functionality to the online CSCLbot (https://csclbot.gerrystahl.net), which serves CSCL researchers rather than people studying AI agent cognition. Candidates: relevance-based recall of earlier chats, the model-based relevance filter, web and paper search, slotted records that show what each option contributed, and the options sidebar. They would need to fit CSCLbot's public setting (hosted model, per-visitor limits and spending cap, no personal memory or profiles) and its copyright rules.
+
+## AI papers in the RAG
+
+About 58 PDFs (arXiv papers, Anthropic and other research pages saved as PDF, a thesis, blog articles) are indexed for the same **Search RAG** option; their results appear as a third group, "paper", after the books and articles, with citations like "(Park et al., 2023, pp. 8-10)". Full text stays on this computer (`data/papers/`, `data/library/papers/`, both git-ignored); only reference data is shared with the other projects.
+
+- **Add or change papers:** put PDFs in `data/papers/`, then run, in this order, `.venv/bin/python scripts/catalog_papers.py` (lists new files in `data/papers/catalog.csv`, where you can set `include` to `no`, and adds a row for each to `~/AI/elibrary/references/documents.csv`: arXiv papers get authors, year and title from arXiv; for other PDFs the title, site, URL and year are guessed and the row is flagged in its `review` column), then check the new `ai:` rows in `documents.csv` and run `~/AI/elibrary/references/build_references.py` (this also corrects references later, with no re-indexing), then `.venv/bin/python scripts/ingest_papers.py` (only new or changed files are embedded).
+- **How the text is cut:** `scripts/ingest_papers.py` reads each PDF page by page (PyMuPDF), drops running heads, footers, page numbers and the reference list, joins hyphenated words, keeps paragraphs whole and gathers them into passages of about 170 words; a new section heading starts a new passage, and an overlong paragraph is split at sentence ends. Each passage keeps its PDF page range and section heading. Passages are embedded with `e5-base-v2` and indexed with BM25 in `data/library/papers/`; the search fuses the two rankings like it does for the books.
+- **Pages** are PDF pages (page 1 = first page of the file), which for some documents differ from the printed pages.
+- **Relevance:** a paper is returned only if its best passage is close enough to the question (`PAPER_MIN_SIMILARITY` in `src/library_search.py`, 0.8), so a question about Marx gets no AI papers while a question about agent memory gets up to three.
+- **Reference types** for these documents are `preprint` (venue arXiv), `article`, `web_page` and `book`; see `~/AI/elibrary/references/README.md`. Documents are cited by author and year, and the id of each is `ai:arxiv-<id>` or `ai:<title words>`.
 
 ## Running MYbot
 
@@ -143,7 +153,8 @@ Future step: bring much of MYbot's functionality to the online CSCLbot (https://
 | `src/app_fastapi.py`, `src/web/index.html` | FastAPI server and the HTML page |
 | `scripts/end_of_day.sh`, `scripts/start_searxng.sh` | end-of-day routine; start/stop SearXNG |
 | `tests/` | pytest tests |
-| `data/papers/` | PDFs of AI papers for the planned ingest, with `manifest.csv` (arXiv id, version, licence, links); git-ignored |
+| `data/papers/` | PDFs of AI papers, `catalog.csv` (file, id, include) and `manifest.csv` (arXiv downloads); git-ignored |
+| `scripts/catalog_papers.py`, `scripts/ingest_papers.py` | list new PDFs and seed their references; cut, embed and index them |
 | `history/`, `memory/profiles/`, `personality/self.json`, `data/library/` | your chats, profiles, self-model and the library index; git-ignored because the repository is public |
 | `config/`, `data/`, `learning/` | placeholders for later work |
 

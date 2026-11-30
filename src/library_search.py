@@ -32,6 +32,8 @@ INDEX_DIR = LIBRARY_DIR / "index"
 MODEL_NAME = "intfloat/e5-base-v2"
 QUERY_PREFIX = "query: "
 REFS = LIBRARY_DIR / "references.json"
+PAPERS_DIR = LIBRARY_DIR / "papers"  # AI papers, built by scripts/ingest_papers.py
+PAPER_MIN_SIMILARITY = 0.8  # cosine of the best passage; below it a paper is not about the question
 RRF_K = 60
 CANDIDATES = 200
 SNIPPET_CHARS = 380
@@ -64,6 +66,13 @@ class Searcher:
         self.refs_stamp = None
         self.refresh_references()
         self.summary_by_doc = {i["doc_id"]: i for i in self.items if i["kind"] == "article_summary"}
+        self.paper_items = self.paper_vectors = self.paper_bm25 = None
+        if (PAPERS_DIR / "items.jsonl").exists():  # optional: the AI papers
+            self.paper_items = [
+                json.loads(line) for line in (PAPERS_DIR / "items.jsonl").open(encoding="utf-8")
+            ]
+            self.paper_vectors = np.load(PAPERS_DIR / "vectors.npy")
+            self.paper_bm25 = bm25s.BM25.load(str(PAPERS_DIR / "bm25"))
         self.kw = self.kw_pages = None
         if (INDEX_DIR / "kw_bm25").exists():  # page-level keyword index of the articles (no text)
             self.kw = bm25s.BM25.load(str(INDEX_DIR / "kw_bm25"))
@@ -174,7 +183,41 @@ class Searcher:
             items[key] = item
         return [(fused[k], items[k]) for k in fused], overview
 
-    def search(self, query: str, books: int = 5, articles: int = 4, per_doc: int = 2) -> list[dict]:
+    def paper_hits(self, query: str) -> list[tuple[float, dict]]:
+        """Passages of the AI papers: dense and BM25 rankings fused; the score of an item is its
+        fused rank score, and `similarity` (cosine of the dense match) says how close it is."""
+        q = self.model.encode(QUERY_PREFIX + query, normalize_embeddings=True)
+        cosine = self.paper_vectors @ q
+        dense = np.argsort(-cosine)[:CANDIDATES]
+        tokens = bm25s.tokenize(query, stopwords="en", stemmer=self.stemmer, show_progress=False)
+        hits, scores = self.paper_bm25.retrieve(
+            tokens, k=min(CANDIDATES, len(self.paper_items)), show_progress=False
+        )
+        sparse = [int(i) for i, s in zip(hits[0], scores[0]) if s > 0]
+        fused: dict[int, float] = defaultdict(float)
+        for ranking in (dense.tolist(), sparse):
+            for rank, n in enumerate(ranking, 1):
+                fused[n] += 1.0 / (RRF_K + rank)
+        return [(fused[n], {**self.paper_items[n], "similarity": float(cosine[n])}) for n in fused]
+
+    def paper_results(self, query: str, papers: int, per_doc: int) -> list[dict]:
+        by_doc: dict[str, list[tuple[float, dict]]] = defaultdict(list)
+        for score, item in self.paper_hits(query):
+            by_doc[item["doc_id"]].append((score, item))
+        scored = []
+        for doc_id, hits in by_doc.items():
+            hits.sort(key=lambda h: -h[0])
+            if max(i["similarity"] for _, i in hits) >= PAPER_MIN_SIMILARITY:
+                scored.append((hits[0][0] + 0.3 * sum(s for s, _ in hits[1:3]), doc_id, hits))
+        scored.sort(key=lambda t: -t[0])
+        return [
+            {**self.result(doc_id, hits, score, per_doc), "group": "paper"}
+            for score, doc_id, hits in scored[:papers]
+        ]
+
+    def search(
+        self, query: str, books: int = 5, articles: int = 4, per_doc: int = 2, papers: int = 3
+    ) -> list[dict]:
         """Best book/chapter documents and best ijCSCL articles, ranked separately (17,000 book chunks
         would otherwise crowd out the 460 article summaries). Results carry group 'book' or 'article'.
         For a rare term the two earliest matching articles are added, so "when" questions can be answered."""
@@ -224,6 +267,8 @@ class Searcher:
                 "The word does occur on those pages, but the articles' text is not available, so what they say about it is unknown."
             )
             next(r for r in out if r["group"] == "article")["note"] = note
+        if self.paper_items is not None and papers > 0:
+            out += self.paper_results(query, papers, per_doc)
         return out
 
     def result(
