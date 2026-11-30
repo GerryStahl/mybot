@@ -164,13 +164,13 @@ A chat has `id`, `model`, `user`, `created`, `title` (the chat name), `rating` (
 
 | Slot | Holds |
 |---|---|
-| `options` | the choices for this question: `context`, `recall`, `RAG`, `web`, `papers` (true/false), `filter` (off/balanced/strict), `recall_filter` (the same levels, for recalled chats), `user`, `model` |
+| `options` | the choices for this question: `context`, `recall`, `RAG`, `ai_papers`, `web`, `papers` (true/false), the level of each source `recall_filter`, `ai_papers_filter`, `web_filter`, `papers_filter` (off/balanced/strict), `user`, `model` (chats saved before the per-source levels have one `filter` instead) |
 | `searched_for` | the standalone question that was searched, if it differs from the question asked |
 | `context` | each document in the context: `identity` (Modelfile), `self-model` and `profile` (saved in full, since they change), `earlier_session` (id, title, date), each with its `chars` |
 | `context_chars` | size of the whole system prompt |
 | `recalled_chats` | with "Recall relevant past chats": the earlier chats considered (up to 10) (`title`, `created`, `rating`, embedding `similarity`) with the relevance judgment, as for web results; the kept ones are also listed in `context` as `relevant_chat` |
-| `RAG`, `web`, `papers` | what each search returned, in rank order, with the citation data and passages or snippets MYbot was given (RAG results also have `score`). An empty list means it searched and found nothing. With the relevance filter on, each web and paper result also has `relevance: {score, kept, reason?}` and only the kept ones were used. |
-| `filter` | how the relevance filter ran: `model`, `level` and `min_score` (web and papers), `recall_level` and `recall_min_score` (chats), results `judged` and `kept`, `seconds` |
+| `RAG`, `ai_papers`, `web`, `papers` | what each search returned, in rank order, with the citation data and passages or snippets MYbot was given (RAG results also have `score`, AI papers `similarity`). An empty list means it searched and found nothing. With the relevance filter on, each web and paper result also has `relevance: {score, kept, reason?}` and only the kept ones were used. |
+| `filter` | how the relevance filter ran: `model`, then `web_level`/`web_min_score`, `papers_level`/`papers_min_score` and `recall_level`/`recall_min_score` for the sources that were judged, results `judged` and `kept`, `seconds` |
 | `notices` | searches that failed in whole or in part |
 | `thinking`, `response` | the model's reasoning and its answer |
 | `sources` | the references shown to the user (RAG, web and paper results combined) |
