@@ -566,7 +566,7 @@ def format_library_context(results: list[dict], searched_for: str = "") -> str:
 
 
 def library_sources(results: list[dict]) -> list[str]:
-    return [f"{r['cite']} {r['title']}" for r in results]
+    return [r["reference"] for r in results]
 
 
 # --- Web and papers: SearXNG general search, and scholarly sources (see web_search.py) ---------

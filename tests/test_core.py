@@ -95,7 +95,7 @@ def test_library_context_numbers_passages_and_lists_sources():
     context = core.format_library_context(results)
     assert "[1] (Stahl, 2026, p. 3) - Stahl, G. (2026). Group Cognition." in context
     assert "Groups can think." in context and "Search note: x" in context
-    assert core.library_sources(results) == ["(Stahl, 2026, p. 3) Group Cognition"]
+    assert core.library_sources(results) == ["Stahl, G. (2026). Group Cognition."]
     assert core.format_library_context([]) == ""
 
 
