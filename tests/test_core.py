@@ -219,7 +219,13 @@ def test_chat_turn_with_web_and_papers_adds_results_sources_and_survives_failure
     session = core.new_session()
     events = list(
         core.chat_turn(
-            session, "q?", use_memory=False, use_web=True, use_papers=True, relevance="off"
+            session,
+            "q?",
+            use_memory=False,
+            use_web=True,
+            use_papers=True,
+            web_relevance="off",
+            papers_relevance="off",
         )
     )
 
@@ -236,7 +242,13 @@ def test_chat_turn_with_web_and_papers_adds_results_sources_and_survives_failure
     monkeypatch.setattr(core, "search_papers", offline)
     events = list(
         core.chat_turn(
-            session, "again", use_memory=False, use_web=True, use_papers=True, relevance="off"
+            session,
+            "again",
+            use_memory=False,
+            use_web=True,
+            use_papers=True,
+            web_relevance="off",
+            papers_relevance="off",
         )
     )
     assert [k for k, _ in events].count("notice") == 2
@@ -355,9 +367,12 @@ def test_chat_turn_saves_each_option_in_its_own_slot(monkeypatch):
         "RAG": True,
         "web": False,
         "papers": False,
+        "ai_papers": False,
         "recall": False,
-        "filter": "strict",
         "recall_filter": "balanced",
+        "ai_papers_filter": "balanced",
+        "web_filter": "strict",
+        "papers_filter": "strict",
         "user": "Ann",
         "model": core.MODEL,
     }
@@ -418,7 +433,13 @@ def test_relevance_filter_keeps_only_strong_results_and_records_all(monkeypatch)
     session = core.new_session()
     events = list(
         core.chat_turn(
-            session, "q?", use_memory=False, use_web=True, use_papers=True, relevance="balanced"
+            session,
+            "q?",
+            use_memory=False,
+            use_web=True,
+            use_papers=True,
+            web_relevance="balanced",
+            papers_relevance="balanced",
         )
     )
 
@@ -437,7 +458,8 @@ def test_relevance_filter_keeps_only_strong_results_and_records_all(monkeypatch)
         "A. (2020). Good paper. https://doi.org/1",
     ]
     assert saved["filter"]["judged"] == 3 and saved["filter"]["kept"] == 2
-    assert saved["filter"]["min_score"] == 2 and saved["filter"]["level"] == "balanced"
+    assert saved["filter"]["web_min_score"] == 2 and saved["filter"]["web_level"] == "balanced"
+    assert saved["filter"]["papers_min_score"] == 2
     assert ("status", "Judging the relevance of 3 results...") in events
 
 
@@ -479,7 +501,7 @@ def test_strict_level_keeps_only_direct_hits_and_tells_the_judge_the_threshold(m
     saved = session["messages"][-1]
     assert [r["relevance"]["kept"] for r in saved["papers"]] == [False, False]
     assert saved["web"][0]["relevance"]["kept"] is True
-    assert saved["filter"]["level"] == "strict" and saved["filter"]["min_score"] == 3
+    assert saved["filter"]["web_level"] == "strict" and saved["filter"]["web_min_score"] == 3
     assert "Good paper" not in seen["messages"][0][0]["content"]
     assert "below 3" in core.relevance_system(3) and "below 2" in core.relevance_system(2)
 
@@ -712,7 +734,9 @@ def test_recall_level_is_separate_from_the_web_filter_and_warns_when_more_may_ex
     saved = session["messages"][-1]
     assert [c["relevance"]["kept"] for c in saved["recalled_chats"]] == [False, False]
     assert saved["web"][0]["relevance"]["kept"] is False  # strict for web, balanced for chats
-    assert saved["filter"]["level"] == "strict" and saved["filter"]["recall_level"] == "balanced"
+    assert (
+        saved["filter"]["web_level"] == "strict" and saved["filter"]["recall_level"] == "balanced"
+    )
     assert saved["filter"]["recall_min_score"] == 2 and saved["filter"]["kept"] == 2
     assert included["recent_sessions"] == core.RECENT_WITH_RECALL
     assert not any("more of your" in t for k, t in events if k == "notice")

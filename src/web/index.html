@@ -37,6 +37,14 @@
   .options label { display: block; font-weight: 600; }
   .options .hint { margin: 0 0 8px 26px; font-size: .8rem; line-height: 1.35; }
   .options select { margin: 2px 0; }
+  .opt { position: relative; display: grid; grid-template-columns: 1fr auto auto; gap: 6px; align-items: center; padding: 2px 0; }
+  .opt label { font-size: .9rem; white-space: nowrap; }
+  .opt select { width: 5.6em; padding: 1px 2px; font-size: .78rem; }
+  .opt select:disabled { opacity: .45; }
+  .help { width: 20px; height: 20px; padding: 0; border-radius: 50%; font-size: .75rem; line-height: 1; background: var(--card); color: var(--accent-dark); border: 1px solid var(--line); cursor: pointer; }
+  .tipbox { display: none; position: absolute; z-index: 5; left: 0; right: 0; top: 100%; margin-top: 2px; padding: 8px 10px; background: var(--card); border: 1px solid var(--accent); border-radius: 8px; font-size: .8rem; line-height: 1.4; font-weight: 400; box-shadow: 0 4px 14px rgba(0,0,0,.15); }
+  .opt.open .tipbox { display: block; }
+  .help:hover { background: var(--accent); color: #fff; }
   .options input { accent-color: var(--accent); width: 17px; height: 17px; margin-right: 8px; vertical-align: -3px; }
   main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   header { padding: 12px 24px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between;
@@ -80,38 +88,59 @@
 
   <div class="options">
     <h2>Options for your next message</h2>
-    <label><input type="checkbox" id="memory" checked>Use context</label>
-    <div class="muted hint">Adds MYbot's self-model, your profile and earlier chats.</div>
-    <label><input type="checkbox" id="recall">Recall relevant past chats</label>
-    <div class="muted hint">Finds earlier chats about your question and adds the relevant ones to MYbot's context.
-      Only chats you rated above 3 (the "rating" in the chat's history file, 1-9, default 5) are considered.</div>
-    <label for="recallrel" style="margin-top:6px">Chat recall level</label>
-    <select id="recallrel">
-      <option value="balanced">Balanced: also related chats</option>
-      <option value="strict">Strict: only direct hits</option>
-      <option value="off">Off: keep the closest chats</option>
-    </select>
-    <div class="muted hint" style="margin-left:0;margin-top:4px">Set apart from the relevance filter below, which
-      applies to web and paper results. While you have few chats, "Off" adds the 10 closest ones.</div>
-    <label><input type="checkbox" id="library">Search RAG</label>
-    <div class="muted hint" id="libhint">Click here to search the ijCSCL and e-library documents as part of your
-      question. MYbot cites what it finds.</div>
-    <label><input type="checkbox" id="web">Search the web</label>
-    <div class="muted hint">Gives MYbot titles, links and snippets from the open web (needs SearXNG:
-      scripts/start_searxng.sh).</div>
-    <label><input type="checkbox" id="papers">Find papers</label>
-    <div class="muted hint">Lists scholarly works with citations and links: OpenAlex, ERIC, Semantic Scholar, Crossref,
-      arXiv, JSTOR. Often best as a follow-up.</div>
-    <label for="relevance" style="margin-top:6px">Relevance filter</label>
-    <select id="relevance">
-      <option value="strict">Strict: only direct hits</option>
-      <option value="balanced">Balanced: also related</option>
-      <option value="off">Off: show everything</option>
-    </select>
-    <div class="muted hint" style="margin-left:0;margin-top:4px">The model scores each web and paper result against your
-      question and the chat so far, and drops the rest (adds about 10 seconds). Dropped ones stay listed under
-      "Filtered out".</div>
-    <div class="muted" style="font-size:.78rem">Web and paper searches send your question to outside services.</div>
+    <div class="opt">
+      <label><input type="checkbox" id="memory" checked>Use context</label>
+      <span></span>
+      <button type="button" class="help" aria-label="About Use context">?</button>
+      <div class="tipbox">Adds MYbot's self-model, your profile and the most recent earlier chats to the context.</div>
+    </div>
+    <div class="opt">
+      <label><input type="checkbox" id="recall">Recall past chats</label>
+      <select id="recallrel" title="Level" disabled>
+        <option value="strict">Strict</option>
+        <option value="balanced" selected>Balanced</option>
+        <option value="off">Off</option>
+      </select>
+      <button type="button" class="help" aria-label="About Recall past chats">?</button>
+      <div class="tipbox">Finds earlier chats about your question and adds the relevant ones to the context. Only chats you rated above 3 (the “rating” in a chat's history file, 1-9, default 5) are considered. <b>Level:</b> Strict keeps only direct hits, Balanced also related chats, Off adds the 10 closest chats without judging.</div>
+    </div>
+    <div class="opt">
+      <label><input type="checkbox" id="library">Search my library</label>
+      <span></span>
+      <button type="button" class="help" aria-label="About Search my library">?</button>
+      <div class="tipbox">Searches your e-library volumes and the ijCSCL articles and gives MYbot the best passages, with APA citations and page numbers. It has no level: it always returns the best few chapters and articles.</div>
+    </div>
+    <div class="opt">
+      <label><input type="checkbox" id="aipapers">Search AI papers</label>
+      <select id="aipapersrel" title="Level" disabled>
+        <option value="strict">Strict</option>
+        <option value="balanced" selected>Balanced</option>
+        <option value="off">Off</option>
+      </select>
+      <button type="button" class="help" aria-label="About Search AI papers">?</button>
+      <div class="tipbox">Searches the AI papers, reports and books you collected (full text kept on this computer) and cites them with the PDF page numbers. <b>Level:</b> how close a paper must be to your question. Strict: close matches only. Balanced: the default. Off: the three closest papers, however distant.</div>
+    </div>
+    <div class="opt">
+      <label><input type="checkbox" id="web">Search the web</label>
+      <select id="webrel" title="Level" disabled>
+        <option value="strict" selected>Strict</option>
+        <option value="balanced">Balanced</option>
+        <option value="off">Off</option>
+      </select>
+      <button type="button" class="help" aria-label="About Search the web">?</button>
+      <div class="tipbox">Gives MYbot titles, links and snippets from the open web (needs SearXNG: scripts/start_searxng.sh). Your question is sent to outside search engines. <b>Level:</b> the model scores each result 0-3 against your question and the chat so far (adds about 10 seconds): Strict keeps direct hits, Balanced also related results, Off shows everything. Dropped results stay listed under “Filtered out”.</div>
+    </div>
+    <div class="opt">
+      <label><input type="checkbox" id="papers">Find papers online</label>
+      <select id="papersrel" title="Level" disabled>
+        <option value="strict" selected>Strict</option>
+        <option value="balanced">Balanced</option>
+        <option value="off">Off</option>
+      </select>
+      <button type="button" class="help" aria-label="About Find papers online">?</button>
+      <div class="tipbox">Lists scholarly works (OpenAlex, ERIC, Semantic Scholar, Crossref, arXiv, JSTOR) with citations and links, but only abstracts, not the papers. Often best as a follow-up. Your question is sent to those services. <b>Level:</b> as for the web.</div>
+    </div>
+    <div class="muted" style="font-size:.78rem">The level of a source decides how strictly its results are kept. Web and online paper searches send your question to outside services.</div>
   </div>
 
   <div>
@@ -190,7 +219,7 @@ function contextHtml(items) {
 function ragHtml(results) {
   if (!results.length) return '<div class="muted">No results.</div>';
   return "<ol>" + results.map((r) => `<li><strong>${esc(r.cite || "")}</strong> ${esc(r.title || "")}`
-    + (r.score != null ? ` <span class="muted">(score ${r.score})</span>` : "")
+    + (r.similarity != null ? ` <span class="muted">(similarity ${r.similarity})</span>` : r.score != null ? ` <span class="muted">(score ${r.score})</span>` : "")
     + `<br><span class="muted">${linkify(esc(r.reference || ""))}</span>`
     + (r.passages || []).map((p) => `<blockquote>${esc(p.text)}</blockquote>`).join("") + "</li>").join("") + "</ol>";
 }
@@ -226,16 +255,17 @@ function slotsHtml(m) {
   const o = m.options || {};
   let h = "";
   if (m.options) {
-    const on = ["context", "recall", "RAG", "web", "papers"].filter((k) => o[k]);
-    if (o.recall && o.recall_filter) on[on.indexOf("recall")] = "recall: " + o.recall_filter;
-    if (o.filter && o.filter !== "off" && (o.web || o.papers)) on.push("filter: " + o.filter);
+    const names = { context: "context", recall: "past chats", RAG: "library", ai_papers: "AI papers", web: "web", papers: "online papers" };
+    const levels = { recall: o.recall_filter, ai_papers: o.ai_papers_filter, web: o.web_filter || o.filter, papers: o.papers_filter || o.filter };
+    const on = Object.keys(names).filter((k) => o[k]).map((k) => names[k] + (levels[k] ? ` (${levels[k]})` : ""));
     h += `<div class="searched">Options: ${on.length ? on.join(", ") : "none"}${o.user ? " &middot; talking with " + esc(o.user) : ""}</div>`;
   }
   if (m.searched_for) h += `<div class="searched">Searched for: ${esc(m.searched_for)}</div>`;
   for (const n of m.notices || []) h += `<div class="error">${esc(n)}</div>`;
   if (m.context) h += section(`Context (${m.context.length} document${m.context.length === 1 ? "" : "s"})`, contextHtml(m.context));
   if (m.recalled_chats || o.recall) h += section(`Recalled chats (${counts(m.recalled_chats || [])})`, chatsHtml(m.recalled_chats || []));
-  if (m.RAG || o.RAG) h += section(`RAG (${(m.RAG || []).length})`, ragHtml(m.RAG || []));
+  if (m.RAG || o.RAG) h += section(`Library (${(m.RAG || []).length})`, ragHtml(m.RAG || []));
+  if (m.ai_papers || o.ai_papers) h += section(`AI papers (${(m.ai_papers || []).length})`, ragHtml(m.ai_papers || []));
   if (m.web || o.web) h += section(`Web search (${counts(m.web || [])})`, webHtml(m.web || []));
   if (m.papers || o.papers) h += section(`Papers (${counts(m.papers || [])})`, papersHtml(m.papers || []));
   return h;
@@ -261,7 +291,8 @@ async function loadState() {
   $("model").textContent = "Local model: " + s.model;
   maxQuestions = s.max_questions;
   fillUsers(s.users, s.default_user);
-  if (!s.library_available) { $("library").disabled = true; $("libhint").textContent = "The RAG index is not installed (data/library)."; }
+  if (!s.library_available) { $("library").disabled = true; $("library").title = "The library index is not installed (data/library)."; }
+  if (!s.ai_papers_available) { $("aipapers").disabled = true; $("aipapers").title = "No AI papers are indexed yet (scripts/ingest_papers.py)."; }
   fillHistory(s.sessions);
   setLeft(maxQuestions);
 }
@@ -302,7 +333,7 @@ async function send() {
   reply.innerHTML = '<div class="slots"></div><details class="slot hidden" open><summary>Thinking</summary><div class="think"></div></details><div class="response"></div>';
   const slotsBox = reply.querySelector(".slots"), details = reply.querySelector("details"),
         thinkBox = reply.querySelector(".think"), answer = reply.querySelector(".response");
-  const anySearch = $("recall").checked || $("library").checked || $("web").checked || $("papers").checked;
+  const anySearch = ["recall", "library", "aipapers", "web", "papers"].some((id) => $(id).checked);
   answer.innerHTML = `<span class="muted">${anySearch ? "Searching..." : "Thinking..."}</span>`;
   let searchedText = "";
   const notices = [];
@@ -311,7 +342,9 @@ async function send() {
     const response = await fetch("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: text, session_id: sessionId, user: $("user").value,
-                             use_memory: $("memory").checked, use_library: $("library").checked, use_web: $("web").checked, use_papers: $("papers").checked, use_recall: $("recall").checked, recall_relevance: $("recallrel").value, relevance: $("relevance").value }),
+                             use_memory: $("memory").checked, use_library: $("library").checked, use_web: $("web").checked, use_papers: $("papers").checked, web_relevance: $("webrel").value, papers_relevance: $("papersrel").value,
+                             use_recall: $("recall").checked, recall_relevance: $("recallrel").value,
+                             use_ai_papers: $("aipapers").checked, ai_papers_relevance: $("aipapersrel").value }),
     });
     const reader = response.body.getReader(), decoder = new TextDecoder();
     let buffer = "";
@@ -344,6 +377,21 @@ async function send() {
   setLeft(left === null ? questionsLeft : left);
   refreshHistory();
 }
+
+// Each option row: a level selector that is active only while the box is ticked, and a "?" that opens its instructions.
+for (const row of document.querySelectorAll(".opt")) {
+  const box = row.querySelector("input"), level = row.querySelector("select");
+  const sync = () => { if (level) level.disabled = !box.checked; };
+  box.addEventListener("change", sync); sync();
+  row.querySelector(".help").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = row.classList.contains("open");
+    document.querySelectorAll(".opt.open").forEach((r) => r.classList.remove("open"));
+    if (!open) row.classList.add("open");
+  });
+}
+document.addEventListener("click", (e) => { if (!e.target.closest(".tipbox")) document.querySelectorAll(".opt.open").forEach((r) => r.classList.remove("open")); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".opt.open").forEach((r) => r.classList.remove("open")); });
 
 $("form").onsubmit = (e) => { e.preventDefault(); send(); };
 $("input").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };

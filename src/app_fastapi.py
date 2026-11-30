@@ -24,6 +24,9 @@ app = FastAPI(title="MYbot")
 sessions: dict[str, dict] = {}  # chats in use, by id; saved to history/ after each answer
 
 
+Level = Literal["off", "balanced", "strict"]
+
+
 class ChatRequest(BaseModel):
     message: str
     session_id: str | None = None
@@ -32,9 +35,12 @@ class ChatRequest(BaseModel):
     use_library: bool = False
     use_web: bool = False
     use_papers: bool = False
-    relevance: Literal["off", "balanced", "strict"] = "strict"
+    web_relevance: Level = "strict"
+    papers_relevance: Level = "strict"
     use_recall: bool = False
-    recall_relevance: Literal["off", "balanced", "strict"] = "balanced"
+    recall_relevance: Level = "balanced"
+    use_ai_papers: bool = False
+    ai_papers_relevance: Level = "balanced"
 
 
 class UserRequest(BaseModel):
@@ -71,9 +77,12 @@ def stream_chat(request: ChatRequest) -> Iterator[bytes]:
             request.use_library,
             request.use_web,
             request.use_papers,
-            request.relevance,
+            web_relevance=request.web_relevance,
+            papers_relevance=request.papers_relevance,
             use_recall=request.use_recall,
             recall_relevance=request.recall_relevance,
+            use_ai_papers=request.use_ai_papers,
+            ai_papers_relevance=request.ai_papers_relevance,
         ):
             yield event(kind, text=text)
         last = session["messages"][-1]
@@ -102,6 +111,7 @@ def state() -> dict:
         "users": core.list_users(),
         "default_user": core.DEFAULT_USER,
         "library_available": core.library_available(),
+        "ai_papers_available": core.ai_papers_available(),
         "max_questions": core.MAX_QUESTIONS,
         "sessions": core.list_sessions(),
     }

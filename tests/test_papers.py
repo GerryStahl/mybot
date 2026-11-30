@@ -65,4 +65,54 @@ def test_paper_results_keep_only_papers_close_to_the_question():
     ]
     searcher.paper_hits = lambda query: hits
     searcher.result = lambda doc_id, hits, score, per_doc: {"id": doc_id}
-    assert searcher.paper_results("q", papers=3, per_doc=2) == [{"id": "ai:a", "group": "paper"}]
+    found = searcher.paper_results("q", papers=3, per_doc=2)
+    assert [(r["id"], r["similarity"]) for r in found] == [("ai:a", 0.86)]
+    everything = searcher.paper_results("q", papers=3, per_doc=2, min_similarity=0.0)
+    assert [r["id"] for r in everything] == ["ai:a", "ai:b"]  # level off: closest regardless
+    assert searcher.paper_results("q", papers=3, per_doc=2, min_similarity=0.9) == []
+
+
+def test_chat_turn_searches_ai_papers_at_their_own_level(monkeypatch):
+    import core
+
+    seen = {}
+
+    def fake_search(query, level="balanced", papers=3):
+        seen["level"] = level
+        return [
+            {
+                "id": "ai:a",
+                "group": "paper",
+                "cite": "(Park et al., 2023, p. 3)",
+                "reference": "Park, J. (2023). Agents. arXiv.",
+                "passages": [{"cite": "(Park et al., 2023, p. 3)", "text": "agents remember"}],
+                "similarity": 0.9,
+            }
+        ]
+
+    monkeypatch.setattr(core, "search_ai_papers", fake_search)
+    monkeypatch.setattr(core, "save_session", lambda s: None)
+    monkeypatch.setattr(core, "standalone_question", lambda q, s, m=core.MODEL: q)
+    prompts = []
+    monkeypatch.setattr(
+        core,
+        "stream_reply",
+        lambda messages, model=core.MODEL: prompts.append(messages) or iter([("content", "ok")]),
+    )
+    session = core.new_session()
+    list(
+        core.chat_turn(
+            session, "q?", use_memory=False, use_ai_papers=True, ai_papers_relevance="strict"
+        )
+    )
+    saved = session["messages"][-1]
+    assert seen["level"] == "strict"
+    assert (
+        saved["options"]["ai_papers"] is True and saved["options"]["ai_papers_filter"] == "strict"
+    )
+    assert saved["ai_papers"][0]["similarity"] == 0.9
+    assert saved["sources"] == ["Park, J. (2023). Agents. arXiv."]
+    assert (
+        "AI research papers" in prompts[0][0]["content"]
+        and "agents remember" in prompts[0][0]["content"]
+    )

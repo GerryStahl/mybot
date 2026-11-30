@@ -66,9 +66,9 @@ def new_session(user: str = DEFAULT_USER) -> dict:
 #   context_chars size of the system prompt
 #   recalled_chats  earlier chats considered relevant to the question (title, rating, similarity and
 #                 the relevance judgment); the kept ones are listed in "context" too
-#   RAG, web, papers       what each search returned, in rank order; with the relevance filter on,
-#                 web and paper results carry {relevance: {score, kept, reason?}} and only the
-#                 kept ones went into the prompt and "sources"
+#   RAG, ai_papers, web, papers   what each search returned, in rank order; with the relevance
+#                 filter on, web and paper results carry {relevance: {score, kept, reason?}} and
+#                 only the kept ones went into the prompt and "sources"
 #   filter        how the relevance filter ran (model, threshold, results judged and kept, seconds)
 #   notices       searches that failed in whole or in part
 #   thinking, response     the model's reasoning and its answer
@@ -84,6 +84,7 @@ MESSAGE_KEYS = (
     "context_chars",
     "recalled_chats",
     "RAG",
+    "ai_papers",
     "web",
     "papers",
     "filter",
@@ -148,6 +149,7 @@ def add_message(
         searches = (
             "recalled_chats",
             "RAG",
+            "ai_papers",
             "web",
             "papers",
         )  # an empty list means: searched, found nothing
@@ -539,23 +541,59 @@ def library_available() -> bool:
     return (INDEX_DIR / "items.jsonl").exists()
 
 
-def search_library(query: str, books: int = 4, articles: int = 3) -> list[dict]:
-    """Hybrid search (dense + BM25 + keyword pages); the model loads on first use."""
+def _library():
     global _searcher
     if _searcher is None:
         from library_search import Searcher
 
         _searcher = Searcher()
-    return _searcher.search(query, books=books, articles=articles, per_doc=2)
+    return _searcher
 
 
-def format_library_context(results: list[dict], searched_for: str = "") -> str:
+def search_library(query: str, books: int = 4, articles: int = 3) -> list[dict]:
+    """Hybrid search (dense + BM25 + keyword pages); the model loads on first use."""
+    return _library().search(query, books=books, articles=articles, per_doc=2)
+
+
+# --- AI papers: the passages indexed by scripts/ingest_papers.py --------------------------------
+
+AI_PAPERS_INSTRUCTIONS = (
+    "Passages from AI research papers, reports and articles in Gerry's own collection, retrieved "
+    "for the user's latest question, follow. Base your answer on them where relevant, cite with "
+    "the in-text citation given for each passage (never invent citations or page numbers; pages "
+    "are those of the PDF), paraphrase rather than quote (at most a short phrase), and say so if "
+    "the passages do not answer the question. Never mention the bracketed numbers; refer to works "
+    "by author and year or title."
+)
+# how close (cosine of the best passage) a paper must be to the question, by level
+AI_PAPER_LEVELS = {"strict": 0.85, "balanced": 0.80, "off": 0.0}
+
+
+def ai_papers_available() -> bool:
+    from library_search import PAPERS_DIR
+
+    return (PAPERS_DIR / "items.jsonl").exists()
+
+
+def search_ai_papers(query: str, level: str = "balanced", papers: int = 3) -> list[dict]:
+    """The best AI papers for `query`; at level "off" the closest ones however distant."""
+    return _library().search_papers(
+        query, papers=papers, per_doc=2, min_similarity=AI_PAPER_LEVELS[level]
+    )
+
+
+def format_library_context(
+    results: list[dict],
+    searched_for: str = "",
+    instructions: str = LIBRARY_INSTRUCTIONS,
+    what: str = "library",
+) -> str:
     """Numbered passages with their citations and references, for the system prompt."""
     if not results:
         return ""
-    lines = [LIBRARY_INSTRUCTIONS, ""]
+    lines = [instructions, ""]
     if searched_for:
-        lines += [f"(The library was searched for: {searched_for})", ""]
+        lines += [f"(The {what} was searched for: {searched_for})", ""]
     for n, r in enumerate(results, 1):
         lines.append(f"[{n}] {r['cite']} - {r['reference']}")
         for passage in r["passages"]:
@@ -796,7 +834,18 @@ def without_duplicates(web: list[dict], papers: list[dict]) -> list[dict]:
 
 def library_slot(results: list[dict]) -> list[dict]:
     """Library results as saved in a message: ranking, citation data and the passages given."""
-    keep = ("id", "group", "type", "score", "cite", "title", "reference", "pages", "note")
+    keep = (
+        "id",
+        "group",
+        "type",
+        "score",
+        "similarity",
+        "cite",
+        "title",
+        "reference",
+        "pages",
+        "note",
+    )
     slot = []
     for r in results:
         item = {k: r[k] for k in keep if r.get(k) is not None}
@@ -816,23 +865,26 @@ def chat_turn(
     use_library: bool = False,
     use_web: bool = False,
     use_papers: bool = False,
-    relevance: str = "strict",
+    web_relevance: str = "strict",
+    papers_relevance: str = "strict",
     model: str = MODEL,
     use_recall: bool = False,
     recall_relevance: str = "balanced",
+    use_ai_papers: bool = False,
+    ai_papers_relevance: str = "balanced",
 ) -> Iterator[tuple[str, Any]]:
     """One question and answer, shared by all front ends; saves the session when finished.
 
     Yields ("status", text) while it works, ("searched", standalone_question) if anything is
     searched, ("notice", message) for a search or filter that failed in whole or in part (the
-    answer goes on without it), then ("context", {options, context, recalled_chats, RAG, web,
-    papers, filter})
+    answer goes on without it), then ("context", {options, context, recalled_chats, RAG,
+    ai_papers, web, papers, filter})
     once everything that goes into the prompt is known, then ("thinking" | "content", fragment).
-    With `use_recall`, earlier chats rated above MIN_RATING are ranked by embedding similarity and
-    the closest are judged like the search results, at their own level `recall_relevance`. Unless
-    a level is "off", the model scores web and paper results (`relevance`) and recalled chats
-    (`recall_relevance`) 0-3 and only those reaching the level's minimum are used: "strict" keeps
-    direct hits (3), "balanced" 2 and up.
+    Each source has its own level ("strict", "balanced" or "off"). With `use_recall`, earlier
+    chats rated above MIN_RATING are ranked by embedding similarity and the closest are judged
+    like web and paper results: the model scores them 0-3 and only those reaching the level's
+    minimum are used ("strict" keeps direct hits (3), "balanced" 2 and up, "off" keeps all).
+    AI papers (`use_ai_papers`) are filtered by embedding similarity instead (AI_PAPER_LEVELS).
     The saved MYbot message holds each of these in its own slot (see MESSAGE_KEYS). If
     anything else fails the session is left as it was, and the error is raised. The conversation
     so far is always sent, so general follow-ups work without searching.
@@ -844,18 +896,21 @@ def chat_turn(
     options = {
         "context": use_memory,
         "RAG": use_library,
+        "ai_papers": use_ai_papers,
         "web": use_web,
         "papers": use_papers,
         "recall": use_recall,
-        "filter": relevance,
         "recall_filter": recall_relevance,
+        "ai_papers_filter": ai_papers_relevance,
+        "web_filter": web_relevance,
+        "papers_filter": papers_relevance,
         "user": session.get("user", DEFAULT_USER),
         "model": model,
     }
     retrieved, sources, notices, slots, searched = [], [], [], {}, ""
     web_results = paper_results = None  # None: not searched, or the search failed
     chat_results, chat_digests, eligible = None, {}, 0  # None: not recalled, or recalling failed
-    if use_library or use_web or use_papers or use_recall:
+    if use_library or use_ai_papers or use_web or use_papers or use_recall:
         searched = standalone_question(prompt, session, model)
         yield "searched", searched
         yield "status", "Searching..."
@@ -873,6 +928,17 @@ def chat_turn(
         retrieved.append(format_library_context(results, shown))
         sources += library_sources(results)
         slots["RAG"] = library_slot(results)
+    if use_ai_papers:
+        try:
+            results = search_ai_papers(searched, ai_papers_relevance)
+            retrieved.append(
+                format_library_context(results, shown, AI_PAPERS_INSTRUCTIONS, "AI papers")
+            )
+            sources += library_sources(results)
+            slots["ai_papers"] = library_slot(results)
+        except Exception as error:  # no papers index yet, model not loaded, ...
+            notices.append(f"Searching the AI papers failed ({error}); answering without it.")
+            yield "notice", notices[-1]
     if use_web:
         try:
             web_results = search_web(searched)
@@ -892,45 +958,43 @@ def chat_turn(
             yield "notice", notices[-1]
     if web_results and paper_results:
         web_results = without_duplicates(web_results, paper_results)
-    minimum = RELEVANCE_LEVELS[relevance] if (web_results or paper_results) else None
-    chat_minimum = RELEVANCE_LEVELS[recall_relevance] if chat_results else None
-    if minimum is not None or chat_minimum is not None:
+    web_min = RELEVANCE_LEVELS[web_relevance] if web_results else None
+    papers_min = RELEVANCE_LEVELS[papers_relevance] if paper_results else None
+    chat_min = RELEVANCE_LEVELS[recall_relevance] if chat_results else None
+    minima = [m for m in (web_min, papers_min, chat_min) if m is not None]
+    if minima:
         items = {}
-        if chat_minimum is not None:
+        if chat_min is not None:
             items |= {
                 f"C{n}": chat_digests[r["session_id"]][:800] for n, r in enumerate(chat_results, 1)
             }
-        if minimum is not None:
+        if web_min is not None:
             items |= {
                 f"W{n}": f"{r['title']} - {r['url']}\n    {r['snippet'][:250]}"
-                for n, r in enumerate(web_results or [], 1)
+                for n, r in enumerate(web_results, 1)
             }
+        if papers_min is not None:
             items |= {
                 f"P{n}": f"{r['reference']}\n    {r['abstract'][:250]}"
-                for n, r in enumerate(paper_results or [], 1)
+                for n, r in enumerate(paper_results, 1)
             }
         yield "status", f"Judging the relevance of {len(items)} results..."
         started = time.monotonic()
         try:
-            judgments = judge_relevance(
-                searched, session, items, model, max(minimum or 0, chat_minimum or 0)
-            )
-            judged = []
-            if chat_minimum is not None:
-                apply_relevance(chat_results, "C", judgments, chat_minimum)
-                judged += chat_results
-            if minimum is not None:
-                apply_relevance(web_results or [], "W", judgments, minimum)
-                apply_relevance(paper_results or [], "P", judgments, minimum)
-                judged += (web_results or []) + (paper_results or [])
+            judgments = judge_relevance(searched, session, items, model, max(minima))
+            judged, levels = [], {}
+            for name, results, prefix, minimum, level in (
+                ("recall", chat_results, "C", chat_min, recall_relevance),
+                ("web", web_results, "W", web_min, web_relevance),
+                ("papers", paper_results, "P", papers_min, papers_relevance),
+            ):
+                if minimum is not None:
+                    apply_relevance(results, prefix, judgments, minimum)
+                    judged += results
+                    levels |= {f"{name}_level": level, f"{name}_min_score": minimum}
             slots["filter"] = {
                 "model": model,
-                **({"level": relevance, "min_score": minimum} if minimum is not None else {}),
-                **(
-                    {"recall_level": recall_relevance, "recall_min_score": chat_minimum}
-                    if chat_minimum is not None
-                    else {}
-                ),
+                **levels,
                 "judged": len(judgments),
                 "kept": sum(r.get("relevance", {}).get("kept", False) for r in judged),
                 "seconds": round(time.monotonic() - started, 1),

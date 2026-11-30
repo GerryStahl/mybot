@@ -200,24 +200,41 @@ class Searcher:
                 fused[n] += 1.0 / (RRF_K + rank)
         return [(fused[n], {**self.paper_items[n], "similarity": float(cosine[n])}) for n in fused]
 
-    def paper_results(self, query: str, papers: int, per_doc: int) -> list[dict]:
+    def search_papers(
+        self,
+        query: str,
+        papers: int = 3,
+        per_doc: int = 2,
+        min_similarity: float = PAPER_MIN_SIMILARITY,
+    ) -> list[dict]:
+        """The AI papers closest to the question (group 'paper'); none if no index was built."""
+        if self.paper_items is None:
+            return []
+        self.refresh_references()
+        return self.paper_results(query, papers, per_doc, min_similarity)
+
+    def paper_results(
+        self, query: str, papers: int, per_doc: int, min_similarity: float = PAPER_MIN_SIMILARITY
+    ) -> list[dict]:
         by_doc: dict[str, list[tuple[float, dict]]] = defaultdict(list)
         for score, item in self.paper_hits(query):
             by_doc[item["doc_id"]].append((score, item))
         scored = []
         for doc_id, hits in by_doc.items():
             hits.sort(key=lambda h: -h[0])
-            if max(i["similarity"] for _, i in hits) >= PAPER_MIN_SIMILARITY:
+            if max(i["similarity"] for _, i in hits) >= min_similarity:
                 scored.append((hits[0][0] + 0.3 * sum(s for s, _ in hits[1:3]), doc_id, hits))
         scored.sort(key=lambda t: -t[0])
         return [
-            {**self.result(doc_id, hits, score, per_doc), "group": "paper"}
+            {
+                **self.result(doc_id, hits, score, per_doc),
+                "group": "paper",
+                "similarity": round(max(i["similarity"] for _, i in hits), 3),
+            }
             for score, doc_id, hits in scored[:papers]
         ]
 
-    def search(
-        self, query: str, books: int = 5, articles: int = 4, per_doc: int = 2, papers: int = 3
-    ) -> list[dict]:
+    def search(self, query: str, books: int = 5, articles: int = 4, per_doc: int = 2) -> list[dict]:
         """Best book/chapter documents and best ijCSCL articles, ranked separately (17,000 book chunks
         would otherwise crowd out the 460 article summaries). Results carry group 'book' or 'article'.
         For a rare term the two earliest matching articles are added, so "when" questions can be answered."""
@@ -267,8 +284,6 @@ class Searcher:
                 "The word does occur on those pages, but the articles' text is not available, so what they say about it is unknown."
             )
             next(r for r in out if r["group"] == "article")["note"] = note
-        if self.paper_items is not None and papers > 0:
-            out += self.paper_results(query, papers, per_doc)
         return out
 
     def result(
