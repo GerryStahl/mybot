@@ -121,7 +121,7 @@ Working: a local chat with the `mybot` model (Inkling 2 Mini) in a web front end
 
 Not done yet: checking the reference data of the new AI papers (many authors, years and sites were guessed from the PDFs; see AI papers below); fine-tuning or post-training on your essays and the journal articles; filtering of RAG results; analysis tools for the saved reasoning.
 
-Future step: bring much of MYbot's functionality to the online CSCLbot (https://csclbot.gerrystahl.net), which serves CSCL researchers rather than people studying AI agent cognition. Candidates: relevance-based recall of earlier chats, the model-based relevance filter, web and paper search, slotted records that show what each option contributed, and the options sidebar. They would need to fit CSCLbot's public setting (hosted model, per-visitor limits and spending cap, no personal memory or profiles) and its copyright rules.
+CSCLbot port (1 Dec 2026): the MYbot interface (six sources with levels, optional profile, About pop-up) now runs as the online CSCLbot (https://csclbot.gerrystahl.net, branch history in `~/AI/csclbot`, decisions in `~/AI/csclbot/documentation/porting_decisions.md`), with Claude Haiku as the model, an entry gate (agree + Cloudflare Turnstile), per-visitor and global limits, a research log, and Brave web search and scholarly paper search. Still to come online: AI papers (public documents only, via the `public` column in `~/AI/elibrary/references/documents.csv`; Heimann's book never), relevance-based recall of chats (not planned: nothing is saved online) and collaboration features.
 
 ## AI papers in the RAG
 
