@@ -9,3 +9,5 @@ personality/self.json
 data/library/
 data/chat_index.json
 data/papers/
+searxng/
+mybot_history_backup/

@@ -1,8 +1,9 @@
 """General web search for MYbot through a local SearXNG metasearch server.
 
-SearXNG (installed in ~/AI/searxng, started with scripts/start_searxng.sh) forwards the query to
-public search engines and returns titles, URLs and snippets as JSON. Only the query leaves this
-computer, and SearXNG strips identifying details. Set SEARXNG_URL to use another address.
+SearXNG (installed in searxng/ of this project, started with scripts/start_searxng.sh)
+forwards the query to public search engines and returns titles, URLs and snippets as JSON. Only the
+query leaves this computer, and SearXNG strips identifying details. Set SEARXNG_URL to use another
+address.
 """
 
 import os

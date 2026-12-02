@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Start (or stop) the local SearXNG metasearch server used by MYbot's web and paper search.
-# Usage: scripts/start_searxng.sh [stop|status]      (no Docker; installed in ~/AI/searxng)
+# Usage: scripts/start_searxng.sh [stop|status]      (no Docker; installed in the git-ignored folder searxng/ of this project)
 set -euo pipefail
 
-DIR="${SEARXNG_DIR:-$HOME/AI/searxng}"
+DIR="${SEARXNG_DIR:-$(cd "$(dirname "$0")/.." && pwd)/searxng}"
 PORT=8888
 PIDFILE="$DIR/searxng.pid"
 LOG="$DIR/searxng.log"
