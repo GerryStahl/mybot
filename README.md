@@ -1,6 +1,6 @@
 # MYbot
 
-This project creates a local chatbot on my M5 MacBook laptop
+This project creates a local chatbot on my M5 MacBook. MYbot features experimental memory features running on my laptop at http://localhost:8000 . It is a variation on CSCLbot, adapted for experimentation and research on the nature of AI agent cognition. Because it runs locally, there are no restrictions due to copyrights or privacy concerns. Documents found in eLibrary, ijCSCL, the web, etc. are available as complete texts (not just summaries). MYbot uses "Inkling 2 Mini," a small, but powerful reasoning LLM that fits on my laptop. It was just released. It has open weights, so it can be fine-tuned. MYbot extends its knowledge base with RAG access to eLibrary and ijCSCL from my other projects. It allows setting relevance levels for documents included in query responses and additions of various forms of memory. It is instrumented to store all interactions, including the LLM’s thinking and responses. The rationale for MYbot is presented in: http://GerryStahl.net/pub/times.pdf 
 
 The project includes: 
 - setting up a local small LLM with open weights.
